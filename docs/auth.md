@@ -32,7 +32,13 @@ any scope the authorization server requires to issue a refresh token.
 3. Run `AUTH LOGIN myprovider INTERACTIVE;`. Open the URL StackQL prints in a browser on the
    same machine, sign in, and return to the terminal after the callback.
 4. Run your provider query in that StackQL session. StackQL refreshes the access token before
-   a query when needed. Run `AUTH REVOKE myprovider;` to discard the local session.
+   a query when needed.
+
+To sign in again, run `AUTH REVOKE myprovider;` followed by
+`AUTH LOGIN myprovider INTERACTIVE;`. The authorization server may reuse your browser session.
+StackQL uses the same access token throughout a query. If it expires mid-query, sign in again
+if refresh fails, then rerun the query. StackQL has no command to force a refresh while the
+cached access token is valid.
 
 For a confidential client, set `client_secret_env_var` to the name of the environment variable
 that holds its secret. To use a different callback port or path, update both `redirect_uri` and
