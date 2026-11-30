@@ -18,6 +18,7 @@ func authFunc(ctx queryContext, node *sqlparser.Auth) func() internaldto.Executo
 		if err != nil {
 			return internaldto.NewExecutorOutput(nil, nil, nil, nil, err)
 		}
+		previousSession := configured.OAuthSession
 		candidate := configured.Clone()
 		if node.KeyFilePath != "" {
 			candidate.KeyFilePath = node.KeyFilePath
@@ -32,9 +33,28 @@ func authFunc(ctx queryContext, node *sqlparser.Auth) func() internaldto.Executo
 				candidate.Type = dto.AuthServiceAccountStr
 			}
 		}
+		if candidate.Type == "interactive" && (candidate.OAuthAuthorizationURL != "" || candidate.OAuthAuthorizationURLEnvVar != "") {
+			if err := interactiveOAuthLogin(ctx, candidate); err != nil {
+				return internaldto.NewErroneousExecutorOutput(err)
+			}
+			candidate.Active = true
+			if host, ok := ctx.(interface{ ReplaceAuthContext(string, *dto.AuthCtx) }); ok {
+				host.ReplaceAuthContext(node.Provider, candidate)
+			} else {
+				*configured = *candidate
+			}
+			if previousSession != nil {
+				previousSession.Close()
+			}
+			return internaldto.NewExecutorOutput(nil, nil, nil, nil, nil)
+		}
 		credential := omnisdk.NewCredential(node.Provider, *dto.OmniAuth(candidate))
 		if err = credential.Check(); err != nil {
 			return internaldto.NewExecutorOutput(nil, nil, nil, nil, err)
+		}
+		candidate.OAuthSession = nil
+		if previousSession != nil {
+			previousSession.Close()
 		}
 		candidate.Active = true
 		if principal, principalErr := credential.Principal(); principalErr == nil {
@@ -57,7 +77,12 @@ func authRevokeFunc(ctx queryContext, node *sqlparser.AuthRevoke) func() interna
 		}
 		deadline, cancel := context.WithTimeout(executionContext(ctx), time.Minute)
 		defer cancel()
-		err = omnisdk.NewCredential(node.Provider, *dto.OmniAuth(configured)).Revoke(deadline)
+		if configured.OAuthSession != nil {
+			configured.OAuthSession.Close()
+			configured.OAuthSession = nil
+		} else {
+			err = omnisdk.NewCredential(node.Provider, *dto.OmniAuth(configured)).Revoke(deadline)
+		}
 		if err == nil {
 			configured.Active, configured.ID = false, ""
 			if host, ok := ctx.(interface{ ReplaceAuthContext(string, *dto.AuthCtx) }); ok {
