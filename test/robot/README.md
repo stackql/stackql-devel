@@ -182,14 +182,8 @@ available to Robot and the StackQL CLI runs on the host.
 From the repository root, after building `build/stackql`, run
 
 ```sh
-robot --outputdir /tmp/stackql-keycloak test/robot/functional/stackql_keycloak_oauth.robot
+robot --outputdir /tmp/stackql-keycloak test/robot/keycloak/stackql_keycloak_oauth.robot
 ```
 
-For a provider configured with `type: interactive`, set `authorization_url`, `token_url`,
-`client_id`, and the provider's `scopes` in `--auth`. Environment selectors include
-`authorization_url_env_var`, `token_url_env_var`, `client_id_env_var`, `client_secret_env_var`,
-and `scopes_env_var`. A client secret is optional for a public client. Register
-`http://127.0.0.1:8765/callback` with the OAuth server or specify another HTTP loopback callback
-through `redirect_uri` or `redirect_uri_env_var`. Run `AUTH LOGIN <provider> INTERACTIVE` and
-open the sign-in URL printed by StackQL. Run queries in the same StackQL session. StackQL checks
-the session token before each query. `AUTH REVOKE <provider>` discards the local session.
+See the [StackQL OAuth walkthrough](../../docs/auth.md#interactive-oauth-authorization-code)
+for configuring a provider and signing in from the shell.

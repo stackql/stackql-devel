@@ -1,6 +1,6 @@
 *** Settings ***
 Documentation     StackQL interactive OAuth against real Keycloak with PKCE.
-Library           KeycloakOAuthLibrary.py
+Library           ${CURDIR}/../functional/KeycloakOAuthLibrary.py
 Suite Setup       Start Keycloak OAuth    ${STACKQL_EXE}
 Suite Teardown    Stop Keycloak OAuth
 Test Tags         keycloak

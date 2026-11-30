@@ -464,6 +464,10 @@ jobs:
         } >> "${GITHUB_ENV}"
         python cicd/python/build.py --verbose --build
     
+    - name: Test interactive OAuth against Keycloak
+      run: |
+        robot --outputdir test/robot/reports-keycloak test/robot/keycloak
+
     - name: Build MCP client
       env:
         BUILDCOMMITSHA: ${{github.sha}}
