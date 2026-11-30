@@ -141,6 +141,37 @@ source cicd/vol/vendor-secrets/foreign_to_stackql_user.sh
 stackql --auth '{"aws":{"type":"aws_assume_role","keyIDenvvar":"AWS_ACCESS_KEY_ID","credentialsenvvar":"AWS_SECRET_ACCESS_KEY","aws_role_arn":"'"${STACKQL_AUDIT_ROLE_ARN}"'"}}' shell
 ```
 
+## Native workload federation
+
+This configuration requires a StackQL build that includes Omni's workload federation support.
+Configure the cloud to trust your issuer and restrict it to the workload's subject and audience.
+
+For **Bitbucket Pipelines → AWS**, enable `oidc: true` on the pipeline step. Register the
+workspace issuer and audience in AWS IAM and allow the step's subject to assume the role.
+In that step, set `STACKQL_AWS_ROLE_ARN` to the role ARN and run:
+
+```sh
+stackql exec 'SELECT name FROM aws.s3.buckets;' --preview='{"unstable":true}' --auth='{
+  "aws": {
+    "federation": {
+      "source": "bitbucket",
+      "target": "aws",
+      "role_arn_env_var": "STACKQL_AWS_ROLE_ARN",
+      "region": "us-east-1"
+    }
+  }
+}'
+```
+
+StackQL passes the provider's federation config to Omni. Omni reads
+`BITBUCKET_STEP_OIDC_TOKEN`, exchanges it for temporary AWS credentials, and signs the API
+request. For GitHub use `source: github` with `audience` and `id-token: write`. For GitLab
+use `source: gitlab` with `token_env_var`. For Kubernetes use `source: kubernetes` with
+`token_file`. An issuer such as Keycloak can also supply an assertion via `source: keycloak`
+with its token URL and client credential environment selectors.
+
+[Bitbucket Pipelines OIDC setup](https://support.atlassian.com/bitbucket-cloud/docs/integrate-pipelines-with-resource-servers-using-oidc/)
+
 ## OIDC from github
 
 GHA → cloud federation via each provider's official action; stackql then uses its standard auth types — **no federation-specific `--auth` string needed**.
