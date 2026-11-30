@@ -20,53 +20,53 @@ func authFunc(ctx queryContext, node *sqlparser.Auth) func() internaldto.Executo
 		}
 		previousSession := configured.OAuthSession
 		candidate := configured.Clone()
-		if node.KeyFilePath != "" {
-			candidate.KeyFilePath = node.KeyFilePath
-		}
-		if node.KeyEnvVar != "" {
-			candidate.KeyEnvVar = node.KeyEnvVar
-		}
-		candidate.Type = strings.ToLower(node.Type)
-		if candidate.Type == "" {
-			candidate.Type = dto.AuthNullStr
-			if candidate.KeyFilePath != "" || candidate.KeyEnvVar != "" {
-				candidate.Type = dto.AuthServiceAccountStr
-			}
-		}
-		if candidate.Type == "interactive" && (candidate.OAuthAuthorizationURL != "" || candidate.OAuthAuthorizationURLEnvVar != "") {
-			if err := interactiveOAuthLogin(ctx, candidate); err != nil {
-				return internaldto.NewErroneousExecutorOutput(err)
-			}
-			candidate.Active = true
-			if host, ok := ctx.(interface{ ReplaceAuthContext(string, *dto.AuthCtx) }); ok {
-				host.ReplaceAuthContext(node.Provider, candidate)
-			} else {
-				*configured = *candidate
-			}
-			if previousSession != nil {
-				previousSession.Close()
-			}
-			return internaldto.NewExecutorOutput(nil, nil, nil, nil, nil)
-		}
-		credential := omnisdk.NewCredential(node.Provider, *dto.OmniAuth(candidate))
-		if err = credential.Check(); err != nil {
-			return internaldto.NewExecutorOutput(nil, nil, nil, nil, err)
-		}
-		candidate.OAuthSession = nil
-		if previousSession != nil {
-			previousSession.Close()
+		configureAuthCandidate(candidate, node)
+		if err = authenticateCandidate(ctx, node.Provider, candidate); err != nil {
+			return internaldto.NewErroneousExecutorOutput(err)
 		}
 		candidate.Active = true
-		if principal, principalErr := credential.Principal(); principalErr == nil {
-			candidate.ID = principal
-		}
 		if host, ok := ctx.(interface{ ReplaceAuthContext(string, *dto.AuthCtx) }); ok {
 			host.ReplaceAuthContext(node.Provider, candidate)
 		} else {
 			*configured = *candidate
 		}
+		if previousSession != nil {
+			previousSession.Close()
+		}
 		return internaldto.NewExecutorOutput(nil, nil, nil, nil, nil)
 	}
+}
+
+func configureAuthCandidate(candidate *dto.AuthCtx, node *sqlparser.Auth) {
+	if node.KeyFilePath != "" {
+		candidate.KeyFilePath = node.KeyFilePath
+	}
+	if node.KeyEnvVar != "" {
+		candidate.KeyEnvVar = node.KeyEnvVar
+	}
+	candidate.Type = strings.ToLower(node.Type)
+	if candidate.Type != "" {
+		return
+	}
+	candidate.Type = dto.AuthNullStr
+	if candidate.KeyFilePath != "" || candidate.KeyEnvVar != "" {
+		candidate.Type = dto.AuthServiceAccountStr
+	}
+}
+
+func authenticateCandidate(ctx queryContext, provider string, candidate *dto.AuthCtx) error {
+	if candidate.UsesInteractiveOAuth() {
+		return interactiveOAuthLogin(ctx, candidate)
+	}
+	credential := omnisdk.NewCredential(provider, *dto.OmniAuth(candidate))
+	if err := credential.Check(); err != nil {
+		return err
+	}
+	candidate.OAuthSession = nil
+	if principal, err := credential.Principal(); err == nil {
+		candidate.ID = principal
+	}
+	return nil
 }
 
 func authRevokeFunc(ctx queryContext, node *sqlparser.AuthRevoke) func() internaldto.ExecutorOutput {

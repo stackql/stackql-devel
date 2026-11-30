@@ -644,11 +644,11 @@ func authProviderName(cloud string) string {
 
 func providerAuthByProvider(ctx queryContext, cloud string) (map[string]*omnisdk.Auth, error) {
 	if providerAddress(ctx, cloud) != cloud {
-		return nil, nil
+		return map[string]*omnisdk.Auth{}, nil
 	}
 	authCtx := providerAuthContext(ctx, cloud)
 	if authCtx == nil {
-		return nil, nil
+		return map[string]*omnisdk.Auth{}, nil
 	}
 	credential := omnisdkAuth(authCtx)
 	if authCtx.OAuthSession != nil {
@@ -657,8 +657,7 @@ func providerAuthByProvider(ctx queryContext, cloud string) (map[string]*omnisdk
 			return nil, err
 		}
 		credential = &bearer
-	} else if strings.EqualFold(authCtx.Type, "interactive") &&
-		(authCtx.OAuthAuthorizationURL != "" || authCtx.OAuthAuthorizationURLEnvVar != "") {
+	} else if authCtx.UsesInteractiveOAuth() {
 		return nil, fmt.Errorf("OAuth sign-in required for %s", authProviderName(cloud))
 	}
 	return map[string]*omnisdk.Auth{authProviderName(cloud): credential}, nil

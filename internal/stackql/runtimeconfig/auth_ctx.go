@@ -21,16 +21,21 @@ func (as AuthContexts) Clone() AuthContexts {
 }
 
 type AuthCtx struct {
-	OAuthAuthorizationURL       string                `json:"authorization_url,omitempty" yaml:"authorization_url,omitempty"`
-	OAuthAuthorizationURLEnvVar string                `json:"authorization_url_env_var,omitempty" yaml:"authorization_url_env_var,omitempty"`
-	OAuthTokenURLEnvVar         string                `json:"token_url_env_var,omitempty" yaml:"token_url_env_var,omitempty"`
-	OAuthRedirectURI            string                `json:"redirect_uri,omitempty" yaml:"redirect_uri,omitempty"`
-	OAuthRedirectURIEnvVar      string                `json:"redirect_uri_env_var,omitempty" yaml:"redirect_uri_env_var,omitempty"`
-	OAuthScopesEnvVar           string                `json:"scopes_env_var,omitempty" yaml:"scopes_env_var,omitempty"`
-	OAuthSession                *omnisdk.OAuthSession `json:"-" yaml:"-"`
-	omnisdk.AuthConfig          `yaml:",inline"`
-	SQLCfg                      *SQLBackendCfg `json:"sqlDataSource" yaml:"sqlDataSource"`
-	Successor                   *AuthCtx       `json:"successor" yaml:"successor"`
+	AuthorizeURL           string `json:"authorization_url,omitempty" yaml:"authorization_url,omitempty"`
+	AuthorizeURLEnvVar     string `json:"authorization_url_env_var,omitempty" yaml:"authorization_url_env_var,omitempty"`
+	OAuthTokenURLEnvVar    string `json:"token_url_env_var,omitempty" yaml:"token_url_env_var,omitempty"`
+	OAuthRedirectURI       string `json:"redirect_uri,omitempty" yaml:"redirect_uri,omitempty"`
+	OAuthRedirectURIEnvVar string `json:"redirect_uri_env_var,omitempty" yaml:"redirect_uri_env_var,omitempty"`
+	OAuthScopesEnvVar      string `json:"scopes_env_var,omitempty" yaml:"scopes_env_var,omitempty"`
+
+	OAuthSession       *omnisdk.OAuthSession `json:"-" yaml:"-"`
+	omnisdk.AuthConfig `yaml:",inline"`
+	SQLCfg             *SQLBackendCfg `json:"sqlDataSource" yaml:"sqlDataSource"`
+	Successor          *AuthCtx       `json:"successor" yaml:"successor"`
+}
+
+func (ac *AuthCtx) UsesInteractiveOAuth() bool {
+	return strings.EqualFold(ac.Type, "interactive") && (ac.AuthorizeURL != "" || ac.AuthorizeURLEnvVar != "")
 }
 
 func (ac *AuthCtx) GetSQLCfg() (SQLBackendCfg, bool) {

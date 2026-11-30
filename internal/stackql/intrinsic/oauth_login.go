@@ -15,6 +15,11 @@ import (
 	dto "github.com/stackql/stackql/internal/stackql/runtimeconfig"
 )
 
+const (
+	oauthLoginTimeout          = 3 * time.Minute
+	oauthCallbackHeaderTimeout = 5 * time.Second
+)
+
 // interactiveOAuthLogin hosts the callback while Omni handles PKCE and token exchange.
 func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 	redirect := auth.OAuthRedirectURI
@@ -26,7 +31,8 @@ func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 	}
 	uri, err := url.Parse(redirect)
 	if err != nil || uri.Scheme != "http" || !net.ParseIP(uri.Hostname()).IsLoopback() ||
-		uri.Port() == "" || uri.Port() == "0" || uri.Path == "" || uri.User != nil || uri.RawQuery != "" || uri.Fragment != "" {
+		uri.Port() == "" || uri.Port() == "0" || uri.Path == "" || uri.User != nil ||
+		uri.RawQuery != "" || uri.Fragment != "" {
 		return errors.New("OAuth redirect URI must be an HTTP loopback address with an explicit port and callback path")
 	}
 	login, address, err := omnisdk.BeginOAuthLogin(omnisdk.OAuthLoginConfig{
@@ -35,8 +41,8 @@ func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 			ClientID: auth.ClientID, ClientIDEnvVar: auth.ClientIDEnvVar,
 			ClientSecret: auth.ClientSecret, ClientSecretEnvVar: auth.ClientSecretEnvVar,
 		},
-		AuthorizationURL:       auth.OAuthAuthorizationURL,
-		AuthorizationURLEnvVar: auth.OAuthAuthorizationURLEnvVar, TokenURLEnvVar: auth.OAuthTokenURLEnvVar,
+		AuthorizationURL:       auth.AuthorizeURL,
+		AuthorizationURLEnvVar: auth.AuthorizeURLEnvVar, TokenURLEnvVar: auth.OAuthTokenURLEnvVar,
 		RedirectURI: redirect, ScopesEnvVar: auth.OAuthScopesEnvVar,
 	})
 	if err != nil {
@@ -55,10 +61,10 @@ func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 		return err
 	}
 
-	deadline, cancel := context.WithTimeout(executionContext(ctx), 3*time.Minute)
+	deadline, cancel := context.WithTimeout(executionContext(ctx), oauthLoginTimeout)
 	defer cancel()
 	callback := make(chan url.Values, 1)
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != uri.Path {
 			http.NotFound(w, r)
 			return
@@ -69,7 +75,8 @@ func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 		default:
 			http.Error(w, "Callback already received", http.StatusConflict)
 		}
-	})}
+	})
+	server := &http.Server{ReadHeaderTimeout: oauthCallbackHeaderTimeout, Handler: handler}
 	defer func() {
 		shutdown, stop := context.WithTimeout(context.Background(), time.Second)
 		defer stop()
@@ -79,14 +86,14 @@ func interactiveOAuthLogin(ctx queryContext, auth *dto.AuthCtx) error {
 	go func() { serveErr <- server.Serve(listener) }()
 	select {
 	case params := <-callback:
-		session, err := login.Complete(deadline, params)
-		if err != nil {
-			return err
+		session, exchangeErr := login.Complete(deadline, params)
+		if exchangeErr != nil {
+			return exchangeErr
 		}
 		auth.OAuthSession = session
 		return nil
-	case err := <-serveErr:
-		return fmt.Errorf("OAuth callback listener: %w", err)
+	case listenErr := <-serveErr:
+		return fmt.Errorf("OAuth callback listener: %w", listenErr)
 	case <-deadline.Done():
 		return deadline.Err()
 	}
