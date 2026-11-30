@@ -464,10 +464,6 @@ jobs:
         } >> "${GITHUB_ENV}"
         python cicd/python/build.py --verbose --build
     
-    - name: Test interactive OAuth against Keycloak
-      run: |
-        robot --outputdir test/robot/reports-keycloak test/robot/keycloak
-
     - name: Build MCP client
       env:
         BUILDCOMMITSHA: ${{github.sha}}
@@ -704,6 +700,14 @@ jobs:
     - name: Install Python dependencies
       run: |
         pip3 install -r cicd/requirements.txt
+
+    - name: Test interactive OAuth against Keycloak
+      if: matrix.registry == 'test/registry-mocked'
+      run: robot --outputdir test/robot/reports-keycloak test/robot/keycloak
+
+    - name: Print Keycloak Robot output
+      if: always() && matrix.registry == 'test/registry-mocked'
+      run: cat ./test/robot/reports-keycloak/output.xml || echo "no Keycloak Robot output present"
 
     - id: install-aws-cli
       uses: unfor19/install-aws-cli-action@v1
