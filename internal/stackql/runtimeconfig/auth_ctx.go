@@ -35,7 +35,8 @@ const (
 )
 
 func (ac *AuthCtx) UsesInteractiveOAuth() bool {
-	return strings.EqualFold(ac.Type, AuthGoogleSSO) || strings.EqualFold(ac.Type, "interactive") && (ac.AuthorizationURL != "" || ac.AuthorizationURLEnvVar != "")
+	return strings.EqualFold(ac.Type, AuthGoogleSSO) ||
+		strings.EqualFold(ac.Type, "interactive") && (ac.AuthorizationURL != "" || ac.AuthorizationURLEnvVar != "")
 }
 
 func (ac *AuthCtx) GetSQLCfg() (SQLBackendCfg, bool) {

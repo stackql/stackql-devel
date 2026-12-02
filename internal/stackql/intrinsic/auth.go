@@ -91,16 +91,17 @@ func authRevokeFunc(ctx queryContext, node *sqlparser.AuthRevoke) func() interna
 		}
 		deadline, cancel := context.WithTimeout(executionContext(ctx), time.Minute)
 		defer cancel()
-		if strings.EqualFold(configured.Type, dto.AuthAWSIdentityCenter) {
+		switch {
+		case strings.EqualFold(configured.Type, dto.AuthAWSIdentityCenter):
 			err = sessionAuth(ctx, configured).RevokeAWSSSO(deadline)
 			if err == nil && configured.AWSSSOSession != nil {
 				configured.AWSSSOSession.Close()
 				configured.AWSSSOSession = nil
 			}
-		} else if configured.OAuthSession != nil {
+		case configured.OAuthSession != nil:
 			configured.OAuthSession.Close()
 			configured.OAuthSession = nil
-		} else {
+		default:
 			err = omnisdk.NewCredential(node.Provider, *dto.OmniAuth(configured)).Revoke(deadline)
 		}
 		if err == nil {

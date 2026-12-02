@@ -110,7 +110,7 @@ func interactiveDeviceLogin(ctx queryContext, auth *dto.AuthCtx) error {
 		if err != nil {
 			return err
 		}
-		if err := writeDevicePrompt(ctx, prompt); err != nil {
+		if err = writeDevicePrompt(ctx, prompt); err != nil {
 			return err
 		}
 		auth.AWSSSOSession, err = login.Complete(deadline)
@@ -122,7 +122,7 @@ func interactiveDeviceLogin(ctx queryContext, auth *dto.AuthCtx) error {
 	if err != nil {
 		return err
 	}
-	if err := writeDevicePrompt(ctx, prompt); err != nil {
+	if err = writeDevicePrompt(ctx, prompt); err != nil {
 		return err
 	}
 	auth.OAuthSession, err = login.Complete(deadline)
@@ -130,7 +130,8 @@ func interactiveDeviceLogin(ctx queryContext, auth *dto.AuthCtx) error {
 }
 
 func writeDevicePrompt(ctx queryContext, prompt omnisdk.DevicePrompt) error {
-	_, err := fmt.Fprintf(authPromptWriter(ctx), "Open this URL to sign in: %s\nEnter code: %s\n", prompt.VerificationURI, prompt.UserCode)
+	_, err := fmt.Fprintf(authPromptWriter(ctx), "Open this URL to sign in: %s\nEnter code: %s\n",
+		prompt.VerificationURI, prompt.UserCode)
 	return err
 }
 
