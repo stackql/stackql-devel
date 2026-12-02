@@ -650,7 +650,7 @@ func providerAuthByProvider(ctx queryContext, cloud string) (map[string]*omnisdk
 	if authCtx == nil {
 		return map[string]*omnisdk.Auth{}, nil
 	}
-	credential := omnisdkAuth(authCtx)
+	credential := sessionAuth(ctx, authCtx)
 	if authCtx.OAuthSession != nil {
 		bearer, err := authCtx.OAuthSession.Auth(executionContext(ctx))
 		if err != nil {

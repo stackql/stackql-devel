@@ -192,12 +192,15 @@ flow and signs requests with the temporary role credentials. The AWS CLI is opti
    WHERE region = 'ap-southeast-2';
    ```
 
-   Run the query again in the same shell to reuse the login. If a second profile
+   StackQL saves the login in the private `aws-sso` directory under `--approot`.
+   With the same app root and AWS configuration, a new shell can reuse or refresh
+   the login automatically. Keep the app root on a private local filesystem.
+   If a second profile
    references the same `sso_session`, select it with
    `SET "$.auth.aws.aws_profile" = 'another-profile';` and rerun the query. A profile
    referencing a different SSO session needs its own `AUTH LOGIN`.
 
-5. Run `AUTH REVOKE aws;` to discard the local StackQL login. Trying the query again
+5. Run `AUTH REVOKE aws;` to delete the saved StackQL login. Trying the query again
    returns a sign-in-required error. The next login may reuse your browser's AWS session.
 
 The [Identity Center Robot suite](../test/robot/functional/stackql_identity_center.robot)

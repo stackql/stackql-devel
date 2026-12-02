@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -103,7 +104,7 @@ func authPromptWriter(ctx queryContext) io.Writer {
 
 func interactiveDeviceLogin(ctx queryContext, auth *dto.AuthCtx) error {
 	deadline := executionContext(ctx)
-	config := dto.OmniAuth(auth)
+	config := sessionAuth(ctx, auth)
 	if strings.EqualFold(auth.Type, dto.AuthAWSIdentityCenter) {
 		login, prompt, err := config.BeginAWSDeviceLogin(deadline)
 		if err != nil {
@@ -131,4 +132,14 @@ func interactiveDeviceLogin(ctx queryContext, auth *dto.AuthCtx) error {
 func writeDevicePrompt(ctx queryContext, prompt omnisdk.DevicePrompt) error {
 	_, err := fmt.Fprintf(authPromptWriter(ctx), "Open this URL to sign in: %s\nEnter code: %s\n", prompt.VerificationURI, prompt.UserCode)
 	return err
+}
+
+func sessionAuth(ctx queryContext, auth *dto.AuthCtx) *omnisdk.Auth {
+	config := dto.OmniAuth(auth)
+	if strings.EqualFold(auth.Type, dto.AuthAWSIdentityCenter) {
+		if root := ctx.GetRuntimeContext().ApplicationFilesRootPath; root != "" {
+			config.AWSSSOCacheDir = filepath.Join(root, "aws-sso")
+		}
+	}
+	return config
 }

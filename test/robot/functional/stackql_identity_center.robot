@@ -57,3 +57,18 @@ Portal Role Denial Prevents The EC2 Request
 Different Profiles In The Same Session Use Their Own Role Credentials
     Identity Center SQL    AUTH LOGIN awsfixture INTERACTIVE; SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2'; SET "$.auth.awsfixture.aws_profile" = 'operator'; SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2'; SET "$.auth.awsfixture.aws_profile" = 'viewer'; SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';
     Identity Center Calls    register    authorize    poll    portal:123456789012:Viewer:FIXTURE_ACCESS    ec2:FIXTURE_KEY1    portal:210987654321:Operator:FIXTURE_ACCESS    ec2:FIXTURE_KEY2    ec2:FIXTURE_KEY1
+
+Fresh Process Reuses And Can Revoke A Saved Login
+    Identity Center SQL    AUTH LOGIN awsfixture INTERACTIVE;    query=${False}
+    Identity Center Cache Is Private
+    Identity Center SQL    SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';
+    Identity Center SQL    AUTH REVOKE awsfixture;    query=${False}
+    Identity Center SQL    SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';    error=sign-in required
+    Identity Center Calls    register    authorize    poll    portal:123456789012:Viewer:FIXTURE_ACCESS    ec2:FIXTURE_KEY1
+
+Fresh Processes Refresh And Reuse The Updated Login
+    Identity Center Mode    refresh
+    Identity Center SQL    AUTH LOGIN awsfixture INTERACTIVE; SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';
+    Identity Center SQL    SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';
+    Identity Center SQL    SELECT id FROM awsfixture.ec2.instances WHERE region = 'ap-southeast-2';
+    Identity Center Calls    register    authorize    poll    portal:123456789012:Viewer:FIXTURE_ACCESS    ec2:FIXTURE_KEY1    refresh    portal:123456789012:Viewer:FIXTURE_REFRESHED_ACCESS    ec2:FIXTURE_KEY2    portal:123456789012:Viewer:FIXTURE_REFRESHED_ACCESS    ec2:FIXTURE_KEY3

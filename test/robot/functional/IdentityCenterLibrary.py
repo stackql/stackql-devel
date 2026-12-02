@@ -95,7 +95,7 @@ sso_start_url = https://example.awsapps.com/start
     def identity_center_mode(self, mode):
         self.state.mode = mode
 
-    def identity_center_sql(self, sql, error="", profile=""):
+    def identity_center_sql(self, sql, error="", profile="", query=True):
         auth = dict(self.auth)
         if profile:
             auth["aws_profile"] = profile
@@ -109,7 +109,7 @@ sso_start_url = https://example.awsapps.com/start
         if error:
             assert error in output, output
         else:
-            assert result.returncode == 0 and "i-fixture" in result.stdout, output
+            assert result.returncode == 0 and (not query or "i-fixture" in result.stdout), output
             assert not any("error" in line.lower() for line in result.stderr.splitlines()), output
         return output
 
@@ -122,6 +122,15 @@ sso_start_url = https://example.awsapps.com/start
         portal_calls = self.state.calls[3:]
         assert portal_calls, "no portal request"
         assert set(portal_calls) == {("portal", "123456789012", "Viewer", "FIXTURE_ACCESS")}, portal_calls
+
+    def identity_center_cache_is_private(self):
+        if os.name != "nt":
+            cache = self.root / "app" / "aws-sso"
+            assert cache.stat().st_mode & 0o777 == 0o700
+            files = list(cache.glob("*.json"))
+            assert len(files) == 1 and files[0].stat().st_mode & 0o777 == 0o600
+            data = files[0].read_text()
+            assert "FIXTURE_SECRET" not in data and "FIXTURE_SESSION" not in data
 
     def stop_identity_center(self):
         if hasattr(self, "server"):
