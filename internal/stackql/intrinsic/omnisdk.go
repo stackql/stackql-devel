@@ -657,8 +657,8 @@ func providerAuthByProvider(ctx queryContext, cloud string) (map[string]*omnisdk
 			return nil, err
 		}
 		credential = &bearer
-	} else if authCtx.UsesInteractiveOAuth() {
-		return nil, fmt.Errorf("OAuth sign-in required for %s", authProviderName(cloud))
+	} else if authCtx.UsesInteractiveOAuth() || strings.EqualFold(authCtx.Type, dto.AuthAzureDeviceCode) {
+		return nil, fmt.Errorf("OAuth sign-in required; run AUTH LOGIN %s INTERACTIVE", authProviderName(cloud))
 	}
 	return map[string]*omnisdk.Auth{authProviderName(cloud): credential}, nil
 }
