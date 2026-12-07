@@ -4,6 +4,7 @@ import os
 import shutil
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,6 +41,14 @@ class ProviderSessionLibrary:
                 if urlparse(self.path).path == "/recursive-tree":
                     parent = parse_qs(urlparse(self.path).query)["parent"][0]
                     owner.recursive_calls.append(parent)
+                    if parent.startswith("profile-"):
+                        _, pages, index = parent.split("-")
+                        rows = [] if index == pages else [{
+                            "id": f"profile-{pages}-{int(index) + 1}",
+                            "payload": "x" * (512 << 10),
+                        }]
+                        self.iac_response(rows)
+                        return
                     if parent in ("a", "b"):
                         try:
                             owner.recursive_gate.wait(timeout=5)
@@ -797,7 +806,9 @@ esac
             "operationId": "list_folders",
             "parameters": [{"name": "parent", "in": "query", "required": True, "schema": {"type": "string"}}],
             "responses": {"200": {"content": {"application/json": {"schema": {
-                "type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}
+                "type": "array", "items": {"type": "object", "properties": {
+                    "id": {"type": "string"}, "payload": {"type": "string"},
+                }}
             }}}}},
         }}
         doc["components"]["x-stackQL-resources"]["folders"] = {
@@ -810,6 +821,26 @@ esac
         auth = ["--auth", json.dumps({"widgets": {"type": "bearer", "credentialsenvvar": "ROBOT_IAC_FIXTURE_TOKEN"}})]
         self.env["ROBOT_IAC_FIXTURE_TOKEN"] = "recursive-fixture"
         return auth
+
+    def profile_recursive_provider(self, sql):
+        from robot.api import logger
+
+        flags = self.flags + self.install_recursive_provider() + ["--output", "jsonl"]
+        for pages in (16, 256):
+            for materialize in ("false", "true"):
+                query = f"SET recursive_materialize = {materialize}; " + sql.replace("PROFILE_ROOT", f"profile-{pages}-0")
+                self.recursive_calls.clear()
+                with tempfile.NamedTemporaryFile(mode="w+") as profile:
+                    result = subprocess.run(
+                        ["time", "-f", "%M", "-o", profile.name] + self.prefix + ["exec", query] + flags,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                        env=self.env, timeout=60,
+                    )
+                    assert result.returncode == 0, result.stderr
+                    peak_kib = int(profile.read().strip())
+                assert peak_kib > 0, peak_kib
+                assert self.recursive_calls == [f"profile-{pages}-{i}" for i in range(pages + 1)], self.recursive_calls
+                logger.info(f"pages={pages} materialize={materialize} peak RSS={peak_kib} KiB")
 
     def recursive_provider_cte(self, sql):
         self.recursive_calls.clear()
@@ -1046,3 +1077,17 @@ esac
             "WHERE b.region = 'west' AND b.Identifier = 'quoted''bucket';", [])
         assert json.loads(result.stdout) == [{"bucket_name": "quoted'bucket"}], result.stdout
         assert self.view_calls[before:] == [({"TypeName": "Example::Bucket", "Identifier": "quoted'bucket"}, "west")], self.view_calls
+
+
+if __name__ == "__main__":
+    fixture = ProviderSessionLibrary()
+    fixture.prepare_session_provider(sys.argv[1])
+    try:
+        auth = fixture.install_recursive_provider()
+        command = ["command", "time", "-v"] + fixture.prefix + fixture.flags + auth + ["--output", "jsonl", "exec"]
+        print("ROBOT_IAC_FIXTURE_TOKEN=recursive-fixture " + shlex.join(command) + ' "$(cat query.sql)" > /dev/null', flush=True)
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        fixture.stop_session_provider()
