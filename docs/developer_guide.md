@@ -296,6 +296,47 @@ command time -v ./build/stackql exec "$(cat query.sql)" > /dev/null
 
 Read **Maximum resident set size** in KiB. For the mock, compare `profile-16-0` and `profile-256-0`, then repeat with `SET recursive_materialize = true;` before the query.
 
+## High value rapid queries
+
+```bash
+
+## You will need the referenced AWS keys in 
+## the .gitignore'd location 
+## cicd/vol/vendor-secrets/secrets.env
+
+list_buckets() {
+  ./build/stackql --env.file "cicd/vol/vendor-secrets/secrets.env" exec --output jsonl "
+    SET \"\$.providers.$1\" = '{
+      \"provider\": \"aws\",
+      \"tenancy\": \"$1\",
+      \"auth\": {
+        \"type\": \"aws_signing_v4\",
+        \"access_key_id_env_var\": \"$2\",
+        \"secret_access_key_env_var\": \"$3\"
+      }
+    }';
+    SELECT '$1' AS account, name
+    FROM $1.s3.buckets
+    WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2';
+  "
+}
+
+_now="$(date +%s)"
+
+list_buckets stackql AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY > cicd/log/${_now}-buckets-stackql.jsonl &
+stackql_pid=$!
+
+list_buckets ryuk RYUK_AWS_ACCESS_KEY_ID RYUK_AWS_SECRET_ACCESS_KEY > "cicd/log/${_now}-buckets-ryuk.jsonl" &
+ryuk_pid=$!
+
+status=0
+wait "$stackql_pid" || status=1
+wait "$ryuk_pid" || status=1
+[ "$status" -eq 0 ] && cat stackql-buckets.jsonl ryuk-buckets.jsonl
+
+
+```
+
 ## AWS HTTP request signing
 
 https://docs.aws.amazon.com/sdk-for-go/api/aws/signer/v4/
