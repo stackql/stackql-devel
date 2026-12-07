@@ -298,52 +298,19 @@ Read **Maximum resident set size** in KiB. For the mock, compare `profile-16-0` 
 
 ## High value rapid queries
 
-```bash
 
-## You will need the referenced AWS keys in 
-## the .gitignore'd location 
-## cicd/vol/vendor-secrets/secrets.env
-
-list_buckets() {
-  ./build/stackql --env.file "cicd/vol/vendor-secrets/secrets.env" exec --output jsonl "
-    SET \"\$.providers.$1\" = '{
-      \"provider\": \"aws\",
-      \"tenancy\": \"$1\",
-      \"auth\": {
-        \"type\": \"aws_signing_v4\",
-        \"access_key_id_env_var\": \"$2\",
-        \"secret_access_key_env_var\": \"$3\"
-      }
-    }';
-    SELECT '$1' AS account, name
-    FROM $1.s3.buckets
-    WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2';
-  "
-}
-
-_now="$(date +%s)"
-
-list_buckets stackql AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY > cicd/log/${_now}-buckets-stackql.jsonl &
-stackql_pid=$!
-
-list_buckets ryuk RYUK_AWS_ACCESS_KEY_ID RYUK_AWS_SECRET_ACCESS_KEY > "cicd/log/${_now}-buckets-ryuk.jsonl" &
-ryuk_pid=$!
-
-status=0
-wait "$stackql_pid" || status=1
-wait "$ryuk_pid" || status=1
-[ "$status" -eq 0 ] && cat stackql-buckets.jsonl ryuk-buckets.jsonl
-
-
-```
+You will need the referenced AWS keys in 
+the `.gitignore`d location 
+`cicd/vol/vendor-secrets/secrets.yaml`
 
 It can be done with concurrent bags (`UNION ALL`):
 
 ```bash
 
-## to profile just add `command time` at LHS
+## to profile just add `command time -l` at LHS
 
-command time -l stackql exec --env.file "cicd/vol/vendor-secrets/secrets.yaml" --union.concurrency.limit=8 --output jsonl "$(cat <<'SQL'
+command time -l \
+stackql exec --env.file "cicd/vol/vendor-secrets/secrets.yaml" --union.concurrency.limit=8 --output jsonl "$(cat <<'SQL'
 SET "$.providers.stackql" = '{
   "provider": "aws",
   "tenancy": "stackql",
@@ -366,11 +333,11 @@ SET "$.providers.ryuk" = '{
 
 SELECT 'stackql' AS account, name
 FROM stackql.s3.buckets
-WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2'
+WHERE region = 'ap-southeast-2'
 UNION ALL
 SELECT 'ryuk' AS account, name
 FROM ryuk.s3.buckets
-WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2';
+WHERE region = 'ap-southeast-2'
 SQL
 )"
 
