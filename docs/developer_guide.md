@@ -337,6 +337,43 @@ wait "$ryuk_pid" || status=1
 
 ```
 
+It can be done with concurrent bags (`UNION ALL`):
+
+```bash
+
+./build/stackql exec --env.file "cicd/vol/vendor-secrets/secrets.env" --union.concurrency.limit=8 --output jsonl "$(cat <<'SQL'
+SET "$.providers.stackql" = '{
+  "provider": "aws",
+  "tenancy": "stackql",
+  "auth": {
+    "type": "aws_signing_v4",
+    "access_key_id_env_var": "AWS_ACCESS_KEY_ID",
+    "secret_access_key_env_var": "AWS_SECRET_ACCESS_KEY"
+  }
+}';
+
+SET "$.providers.ryuk" = '{
+  "provider": "aws",
+  "tenancy": "ryuk",
+  "auth": {
+    "type": "aws_signing_v4",
+    "access_key_id_env_var": "RYUK_AWS_ACCESS_KEY_ID",
+    "secret_access_key_env_var": "RYUK_AWS_SECRET_ACCESS_KEY"
+  }
+}';
+
+SELECT 'stackql' AS account, name
+FROM stackql.s3.buckets
+WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2'
+UNION ALL
+SELECT 'ryuk' AS account, name
+FROM ryuk.s3.buckets
+WHERE region = 'ap-southeast-2' AND bucket_region = 'ap-southeast-2';
+SQL
+)"
+
+```
+
 ## AWS HTTP request signing
 
 https://docs.aws.amazon.com/sdk-for-go/api/aws/signer/v4/

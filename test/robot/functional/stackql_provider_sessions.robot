@@ -139,3 +139,15 @@ Recursive Provider CTE Reports Peak RSS Across Workloads
 
 Multiple Recursive CTEs Feed Both Union Branches
     Multiple Recursive CTEs Feed Union    WITH RECURSIVE seq_a(n) AS (SELECT 1 AS n UNION ALL SELECT n + 1 AS n FROM seq_a WHERE n < 2), seq_b(n) AS (SELECT 11 AS n UNION ALL SELECT n + 1 AS n FROM seq_b WHERE n < 12), left_inventory AS (SELECT n FROM seq_a), right_inventory AS (SELECT n FROM seq_b) SELECT n FROM left_inventory UNION ALL SELECT n FROM right_inventory;
+
+Union All Emits Ready Rows While Another Provider Branch Waits
+    [Tags]    union-concurrency
+    Union All Emits While Another Branch Waits    SELECT id AS name FROM union_test.things.widgets WHERE region = 'union-slow' UNION ALL SELECT id AS other FROM union_test.things.widgets WHERE region = 'union-fast';
+
+Union Fetches Provider Branches Concurrently And Removes Duplicates
+    [Tags]    union-concurrency
+    Union Fetches Concurrently And Deduplicates    SELECT count FROM union_test.things.widgets WHERE region = 'east' UNION SELECT count FROM union_test.things.widgets WHERE region = 'west';
+
+Nested Union Completes With One Branch Slot
+    [Tags]    union-concurrency
+    Nested Union Respects One Branch Slot    (SELECT 1 AS n UNION ALL SELECT 2 AS other) UNION ALL SELECT 3 AS n;

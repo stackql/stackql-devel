@@ -28,6 +28,7 @@ class ProviderSessionLibrary:
         self.recursive_output_gate = None
         self.iac_widgets = {}
         self.concurrent_gate = None
+        self.union_output_gate = None
         self.env = os.environ.copy()
         if os.name != "nt":
             self.prepare_os_secret_mock()
@@ -106,6 +107,10 @@ class ProviderSessionLibrary:
                 region = query.get("region", [""])[0]
                 if owner.concurrent_gate is not None:
                     owner.concurrent_gate.wait(timeout=10)
+                if region == "union-slow" and owner.union_output_gate is not None:
+                    if not owner.union_output_gate.wait(timeout=8):
+                        self.send_error(500, "the other UNION ALL branch did not reach stdout")
+                        return
                 owner.calls.append((token, region))
                 owner.page_sizes.append(query.get("maxResults", [""])[0])
                 payload = json.dumps([{"id": region or "account", "active": True, "count": 42}]).encode()
@@ -880,6 +885,65 @@ esac
         finally:
             self.recursive_output_gate = None
         assert sorted(rows) == ["a", "b", "c", "root"], rows
+
+    def union_all_emits_while_another_branch_waits(self, sql):
+        binding = self.setting("providers.union_test", {
+            "provider": "widgets", "tenancy": "union-test",
+            "auth": {"type": "bearer", "credentials": "union-token"},
+        })
+        ready = threading.Event()
+        self.union_output_gate = ready
+        rows = []
+        try:
+            with tempfile.TemporaryFile(mode="w+") as errors, subprocess.Popen(
+                self.prefix + ["exec", binding + sql] + self.flags + ["--output", "jsonl"],
+                stdout=subprocess.PIPE, stderr=errors, text=True, env=self.env,
+            ) as process:
+                def read_rows():
+                    for line in process.stdout:
+                        row = json.loads(line)
+                        rows.append(row)
+                        if row == {"name": "union-fast"}:
+                            ready.set()
+
+                reader = threading.Thread(target=read_rows)
+                reader.start()
+                try:
+                    status = process.wait(timeout=20)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    reader.join()
+                errors.seek(0)
+                assert status == 0, errors.read()
+        finally:
+            self.union_output_gate = None
+        assert rows == [{"name": "union-fast"}, {"name": "union-slow"}], rows
+
+    def union_fetches_concurrently_and_deduplicates(self, sql):
+        binding = self.setting("providers.union_test", {
+            "provider": "widgets", "tenancy": "union-test",
+            "auth": {"type": "bearer", "credentials": "union-token"},
+        })
+        before = len(self.calls)
+        self.concurrent_gate = threading.Barrier(2)
+        try:
+            result = subprocess.run(self.prefix + ["exec", binding + sql] + self.flags,
+                                    text=True, capture_output=True, timeout=20, env=self.env)
+        finally:
+            self.concurrent_gate = None
+        assert result.returncode == 0, result.stderr
+        rows = json.loads(result.stdout)
+        assert len(rows) == 1 and int(rows[0]["count"]) == 42, rows
+        assert sorted(self.calls[before:]) == [("Bearer union-token", "east"), ("Bearer union-token", "west")]
+
+    def nested_union_respects_one_branch_slot(self, sql):
+        config = self.root / "union.properties"
+        config.write_text("union.concurrency.limit=1\n")
+        result = subprocess.run(self.prefix + ["exec", sql, "--configfile", str(config)] + self.flags,
+                                text=True, capture_output=True, timeout=20, env=self.env)
+        assert result.returncode == 0, result.stderr
+        assert [int(row["n"]) for row in json.loads(result.stdout)] == [1, 2, 3], result.stdout
 
     def multiple_recursive_ctes_feed_union(self, sql):
         rows = json.loads(self.run_sql(sql, []).stdout)
