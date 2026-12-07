@@ -343,7 +343,7 @@ It can be done with concurrent bags (`UNION ALL`):
 
 ## to profile just add `command time` at LHS
 
-./build/stackql exec --env.file "cicd/vol/vendor-secrets/secrets.env" --union.concurrency.limit=8 --output jsonl "$(cat <<'SQL'
+command time -l stackql exec --env.file "cicd/vol/vendor-secrets/secrets.yaml" --union.concurrency.limit=8 --output jsonl "$(cat <<'SQL'
 SET "$.providers.stackql" = '{
   "provider": "aws",
   "tenancy": "stackql",
