@@ -369,8 +369,13 @@ Here is a noce composite adit query for blob storage, you must pre set the refer
 
 ```bash
 
+
+export _MY_ORG_ID='141318256085'
+
+/Users/generalkroll/stackql/stackql-devel/build/stackql exec "registry pull aws v26.08.00444;"
+
 command time -l \
-stackql exec --errfile=/dev/null --env.file "cicd/vol/vendor-secrets/secrets.yaml" \
+/Users/generalkroll/stackql/stackql-devel/build/stackql exec --errfile=/dev/null --env.file "/Users/generalkroll/stackql/stackql-devel/cicd/vol/vendor-secrets/secrets.yaml" \
   --union.concurrency.limit=8 --output jsonl "$(cat <<SQL
 SET orgId = '${_MY_ORG_ID:?Set _MY_ORG_ID first}';
 
