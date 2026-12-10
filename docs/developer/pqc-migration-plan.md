@@ -86,6 +86,7 @@ golangci-lint run
 | `omnisdk` |  Library  |  ❌  |  ❌ |
 | `psql-server` |  Library  |  ❌  |  ❌ |
 | `provider-registry` |  Application  |  ❌  |  ❌ |
-| stackql.io website |  PAAS  |  ❌  |  ❌ |
-| stackqlstudios.io website |  PAAS  |  ❌  |  ❌ |
+| stackql.io website |  Cloudflare PAAS   |  ❌  |  ❌ |
+| stackqlstudios.io website |  Cloudflare PAAS   |  ❌  |  ❌ |
+| Dashboard frontends |  Cloudflare PAAS  |  ❌  |  ❌ |
 | Dashboard backends |  VM-based postgres  |  ❌  |  ❌ |
