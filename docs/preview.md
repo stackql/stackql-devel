@@ -370,7 +370,7 @@ Here is a noce composite adit query for blob storage, you must pre set the refer
 ```bash
 
 
-export _MY_ORG_ID='141318256085'
+source /Users/generalkroll/stackql-labs/stackql-openai-workshop-261209/education/openai-stackql-workshop/practical-materials/tmp/org-ids.sh
 
 /Users/generalkroll/stackql/stackql-devel/build/stackql exec "registry pull aws v26.08.00444;"
 
