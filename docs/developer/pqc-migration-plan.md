@@ -1,8 +1,8 @@
-# StackQL PQC migration plan
+# stackql PQC migration plan
 
 ## Configuration and ownership
 
-OmniSDK owns TLS policy resolution and the client, server, and HTTP transport builders. StackQL parses `--cryptography` once, selects policies by endpoint, and passes typed DTOs to OmniSDK. Standalone Go callers can use the same DTOs. The PostgreSQL wire server consumes a configured TLS config and enforces the TLS requirement during protocol negotiation.
+omnisdk owns TLS policy resolution and the client, server, and HTTP transport builders. stackql parses `--cryptography` once, selects policies by endpoint, and passes typed DTOs to omnisdk. Standalone Go callers can use the same DTOs. The PostgreSQL wire server consumes a configured TLS config and enforces the TLS requirement during protocol negotiation.
 
 ```sh
 --cryptography '{
@@ -46,14 +46,14 @@ OmniSDK owns TLS policy resolution and the client, server, and HTTP transport bu
 
 ## Implementation sequence
 
-1. **OmniSDK.** Land the DTOs, resolver, TLS builders, and HTTP transport builder. Give HTTPS proxy TLS and destination TLS independently configured policies. The destination handshake runs inside CONNECT for tunneled HTTPS. Fail if a policy requires TLS to a plaintext HTTP proxy. Prove both HTTPS handshakes with different policies before migrating callers. Apply the builder to OmniSDK-owned provider and authentication traffic and audit OAuth, JWKS, metadata, and registry paths for transport injection.
-2. **psql-wire.** Add an option for a configured server TLS config and consume it during the handshake. Enforce required TLS during PostgreSQL negotiation so plaintext cannot bypass strict policy. StackQL obtains the config from OmniSDK using `pg.server` and the existing `pgsrv.tls` certificate and client-CA settings. For outbound PostgreSQL, apply `pg.client` through the database driver's TLS hook and inspect fallback configurations, including plaintext and alternate hosts.
-3. **StackQL.** Wire the CLI and migrate the registry transport used for provider document downloads, the outbound MCP client, and the MCP server's outbound OAuth client to the OmniSDK HTTP builder. Keep the existing `http.proxy.*` settings for connection details. Apply the OmniSDK server builder to inbound MCP HTTPS and preserve access-management mTLS.
+1. **omnisdk.** Land the DTOs, resolver, TLS builders, and HTTP transport builder. Give HTTPS proxy TLS and destination TLS independently configured policies. The destination handshake runs inside CONNECT for tunneled HTTPS. Fail if a policy requires TLS to a plaintext HTTP proxy. Prove both HTTPS handshakes with different policies before migrating callers. Apply the builder to omnisdk-owned provider and authentication traffic and audit OAuth, JWKS, metadata, and registry paths for transport injection.
+2. **psql-wire.** Add an option for a configured server TLS config and consume it during the handshake. Enforce required TLS during PostgreSQL negotiation so plaintext cannot bypass strict policy. stackql obtains the config from omnisdk using `pg.server` and the existing `pgsrv.tls` certificate and client-CA settings. For outbound PostgreSQL, apply `pg.client` through the database driver's TLS hook and inspect fallback configurations, including plaintext and alternate hosts.
+3. **stackql.** Wire the CLI and migrate the registry transport used for provider document downloads, the outbound MCP client, and the MCP server's outbound OAuth client to the omnisdk HTTP builder. Keep the existing `http.proxy.*` settings for connection details. Apply the omnisdk server builder to inbound MCP HTTPS and preserve access-management mTLS.
 4. **Remaining boundaries.** Inventory OTLP exporters, package and query-library downloads, database drivers, and direct uses of default HTTP clients. Record the owner and enforcement hook for each, including any local-only OAuth callback. Document supported policy settings, proxy coverage, and negotiated TLS version and key-exchange diagnostics.
 
 ## Verification
 
-Test shorthand expansion, constraint conflicts, global denylist precedence, and certificate and CA preservation. Exercise independently configured proxy and destination handshakes, custom CA and mTLS, PostgreSQL hybrid negotiation, rejection of plaintext and classical-only peers under strict policy, and outbound database fallback behavior. Exercise registry downloads and MCP through their normal StackQL entry points. Add Robot scenarios for user-visible regressions using the applicable repository skills.
+Test shorthand expansion, constraint conflicts, global denylist precedence, and certificate and CA preservation. Exercise independently configured proxy and destination handshakes, custom CA and mTLS, PostgreSQL hybrid negotiation, rejection of plaintext and classical-only peers under strict policy, and outbound database fallback behavior. Exercise registry downloads and MCP through their normal stackql entry points. Add Robot scenarios for user-visible regressions using the applicable repository skills.
 
 Run targeted TLS tests, then the repository checks:
 
@@ -66,27 +66,31 @@ golangci-lint run
 
 ## Migration checklist
 
+**Table M-1. Migration requirements**
 
-**Table M-1**: Migration aspects
-
-| Aspect | Description | Migration status | Evidence logged |
+| Requirement | Evidence needed | Migration status | Evidence logged |
 | --- | --- | --- | --- |
-| Opt-in enforcement of server PQC. |  Not yet implemented, however PQC primitives are already supported by existing `go` version `>= 1.27`.  |  ❌  |  ❌ |
-| Turn on X25519MLKEM768 in your servers, load balancers, reverse proxies, and API gateways. |  Applies to the `stackql` mcp resverse proxy and a bunch of vendor hosting infra.  |  ❌ |  ❌ |
-| Configurable, opt-in enforcement TLS 1.3 and disablement of TLS 1.2 fallbacks. | Applies to all servers, clients and proxies.  Not yet implemented, however PQC primitives are already supported by existing `go` version `>= 1.27`.  |  ❌ |  ❌ |
-| Test ML-DSA certificates for provider signing in provider registry and verification in `stackql`.  | This only pertains to our document signing and it is done.  |  ✅  | ❌ |
-| Log live TLS traffic to find and isolate legacy apps still using classical crypto.  | Will be a repeated step in the migration and evidence processes.  | ⚠️  | ❌ |
+| Hybrid TLS support | Record the negotiated group for each in-scope TLS hop. Go has included `X25519MLKEM768` in its default group list since Go 1.24. Verify deployed endpoints individually. | ⚠️ | ❌ |
+| Opt-in server enforcement of hybrid or post-quantum key exchange | Under strict policy, a classical-only TLS 1.3 client fails and a compatible client completes a request or query using an allowed group. | ❌ | ❌ |
+| Opt-in client enforcement of hybrid or post-quantum key exchange | Under strict policy, a classical-only TLS 1.3 server fails and a compatible server completes a request or query using an allowed group. Test each HTTPS proxy leg independently, keeping the other leg compatible. | ❌ | ❌ |
+| Opt-in TLS 1.3 minimum | With TLS 1.3 required, a TLS 1.2-only peer fails. Test plaintext rejection separately where the protocol supports fallback, including PostgreSQL. | ❌ | ❌ |
+| ML-DSA provider document signing and verification | Log successful verification of a signed registry document and rejection of a tampered copy. | ✅ | ❌ |
+| Live TLS telemetry | Record TLS versions, negotiated groups, and handshake failures where exposed to identify legacy peers and monitor rollout. | ⚠️ | ❌ |
 
+For each enforcement test, record the endpoint or hop, policy, peer capabilities, and outcome. Record the negotiated TLS version and group for successful connections. Where a managed hop supports hybrid negotiation but offers no strict enforcement control, document the available control and mark enforcement unavailable.
 
-**Table M-2**: Affected assets
+**Table M-2. Affected assets**
 
-| Asset | Type | Migration status | Evidence logged |
+| Asset | TLS boundary or scope | Migration status | Evidence logged |
 | --- | --- | --- | --- |
-| `stackql` |  Application  |  ❌  |  ❌ |
-| `omnisdk` |  Library  |  ❌  |  ❌ |
-| `psql-server` |  Library  |  ❌  |  ❌ |
-| `provider-registry` |  Application  |  ❌  |  ❌ |
-| stackql.io website |  Cloudflare PAAS   |  ❌  |  ❌ |
-| stackqlstudios.io website |  Cloudflare PAAS   |  ❌  |  ❌ |
-| Dashboard frontends |  Cloudflare PAAS  |  ❌  |  ❌ |
-| Dashboard backends |  VM-based postgres  |  ❌  |  ❌ |
+| `stackql` | Provider document downloads, MCP client and server, MCP OAuth, and outbound PostgreSQL | ❌ | ❌ |
+| `omnisdk` | Provider and authentication traffic, HTTPS proxies, and other transport owners identified in the audit | ❌ | ❌ |
+| `psql-wire` | Inbound PostgreSQL TLS and plaintext rejection | ❌ | ❌ |
+| `provider-registry` | Registry HTTPS and provider document signing, tracked separately | ❌ | ❌ |
+| `stackql` MCP reverse proxy | Client to reverse proxy, and reverse proxy to upstream where TLS is used | ❌ | ❌ |
+| stackql.io website | Browser to Cloudflare, and Cloudflare to origin where applicable | ❌ | ❌ |
+| stackqlstudios.io website | Browser to Cloudflare, and Cloudflare to origin where applicable | ❌ | ❌ |
+| Dashboard frontends | Browser to Cloudflare, and Cloudflare to origin where applicable | ❌ | ❌ |
+| Dashboard backends | Client to VM-based PostgreSQL | ❌ | ❌ |
+
+Track each deployed TLS hop separately in the evidence log. Record the component that terminates TLS and who controls its policy, including any load balancer, reverse proxy, or API gateway.
