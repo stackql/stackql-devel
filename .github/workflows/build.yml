@@ -115,14 +115,16 @@ jobs:
 
 
   winbuild:
-    name: Windows Build
+    name: Windows Build (${{ matrix.isa }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
     runs-on: ${{ matrix.isa == 'amd64' && 'windows-latest' || 'windows-11-arm' }}
     defaults:
       ## This is a nop hack to prevent actionlint from assuming bash
       run:
         shell: pwsh
     strategy:
+      fail-fast: false
       matrix:
+        robot_collection: [1, 2]
         isa:
           - amd64
           - arm64
@@ -330,7 +332,15 @@ jobs:
         SQLITE_EXE: C:\ProgramData\chocolatey\lib\SQLite\tools\sqlite3.exe
         PYTHONPATH: '${{ env.PYTHONPATH }};${{ github.workspace }}\test\python'
       run: |
-        python cicd/python/build.py --robot-test
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2
+
+    - name: Upload windows-${{ matrix.isa }} coverage report
+      if: success()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-windows-${{ matrix.isa }}-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests
       if: always()
@@ -338,7 +348,7 @@ jobs:
         cat ./test/robot/reports/output.xml || echo "no functional test output present"
     
     - name: Run robot integration tests
-      if: env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
+      if: matrix.robot_collection == 1 && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
       env:
         PSQL_EXE: C:\Program Files\PostgreSQL\13\bin\psql
         SQLITE_EXE: C:\ProgramData\chocolatey\lib\SQLite\tools\sqlite3.exe
@@ -353,14 +363,14 @@ jobs:
     - name: Upload Artifact
       # uses: actions/upload-artifact@v3
       uses: actions/upload-artifact@v7.0.1
-      if: success()
+      if: matrix.robot_collection == 1 && success()
       with:
         name: stackql_windows_${{matrix.isa}}
         path: build/stackql.exe
 
     - name: Upload MCP client artifact
       uses: actions/upload-artifact@v7.0.1
-      if: success()
+      if: matrix.robot_collection == 1 && success()
       with:
         name: stackql_mcp_client_windows_${{matrix.isa}}
         path: build/stackql_mcp_client.exe
@@ -1052,9 +1062,9 @@ jobs:
       run: |
         cat ./test/robot/reports/output.xml
 
-  linuxtestverify:
-    name: Linux Robot Collection Verification
-    needs: linuxtest
+  nativerobotverify:
+    name: Native Robot Collection Verification
+    needs: [linuxtest, linuxarmbuild, winbuild, wsltest, macosbuild]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -1066,7 +1076,7 @@ jobs:
     - uses: actions/download-artifact@v8.0.1
       with:
         path: ${{ runner.temp }}/linux-robot-outputs
-        pattern: robot-output-native-linux-*
+        pattern: robot-output-native-*
     - name: Verify every functional test ran in each configuration
       run: |
         python test/python/stackql_test_tooling/robot_shard.py \
@@ -1074,13 +1084,28 @@ jobs:
           --reports-dir "${{ runner.temp }}/linux-robot-outputs" \
           --expected-group native-linux-mocked \
           --expected-group native-linux-aggressive \
-          --expected-group native-linux-deb
+          --expected-group native-linux-deb \
+          --expected-group native-linux-arm64-mocked \
+          --expected-group native-linux-arm64-aggressive \
+          --expected-group native-linux-arm64-deb \
+          --expected-group native-windows-amd64 \
+          --expected-group native-windows-arm64 \
+          --expected-group native-wsl \
+          --expected-group native-macos-arm64
         test "${{ needs.linuxtest.result }}" = success
+        test "${{ needs.linuxarmbuild.result }}" = success
+        test "${{ needs.winbuild.result }}" = success
+        test "${{ needs.wsltest.result }}" = success
+        test "${{ needs.macosbuild.result }}" = success
 
   linuxarmbuild:
-    name: Linux arm64 Build
+    name: Linux arm64 Build${{ matrix.robot_collection > 1 && format(' (collection {0})', matrix.robot_collection) || '' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        robot_collection: [1, 2]
     steps:
 
     - name: Check out code into the Go module directory
@@ -1248,7 +1273,15 @@ jobs:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
       if: success()
       run: |
-        python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true" } }'
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2 --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true" } }'
+
+    - name: Upload linux-arm64-mocked coverage report
+      if: success()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-arm64-mocked-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests
       if: always()
@@ -1263,7 +1296,15 @@ jobs:
         echo "## Stray flask apps to be killed before robot tests ##"
         pgrep -f flask | xargs kill -9 || true
         echo "## End ##"
-        python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1  } }'
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2 --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1  } }'
+
+    - name: Upload linux-arm64-aggressive coverage report
+      if: success()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-arm64-aggressive-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests with aggressive concurrency
       if: always()
@@ -1271,7 +1312,7 @@ jobs:
         cat ./test/robot/reports/output.xml
     
     - name: Run robot integration tests
-      if: env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
+      if: matrix.robot_collection == 1 && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
       env:
         AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -1286,7 +1327,7 @@ jobs:
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: success()
+      if: matrix.robot_collection == 1 && success()
       with:
         name: stackql_linux_arm64
         path: build/stackql
@@ -1346,12 +1387,20 @@ jobs:
         echo "## Stray flask apps to be killed before robot tests ##"
         pgrep -f flask | xargs kill -9 || true
         echo "## End ##"
-        python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1, "USE_STACKQL_PREINSTALLED": "true"  } }'
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2 --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1, "USE_STACKQL_PREINSTALLED": "true"  } }'
         stackqlLocation="$(which stackql 2>&1 | head -n 1)"
         stackqlVersion="$(stackql --version 2>&1 | head -n 1)"
         echo "stackql location: ${stackqlLocation}"
         echo "stackql version: ${stackqlVersion}"
       
+    - name: Upload linux-arm64-deb coverage report
+      if: success()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-arm64-deb-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
+
     - name: Output from mocked deb package functional tests
       if: always()
       run: |
@@ -1359,17 +1408,21 @@ jobs:
 
     - name: Upload deb Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: success()
+      if: matrix.robot_collection == 1 && success()
       with:
         name: arm64-artifact-deb
         path: |
           ./*.deb
 
   wsltest:
-    name: WSL Test
+    name: WSL Test${{ matrix.robot_collection > 1 && format(' (collection {0})', matrix.robot_collection) || '' }}
     runs-on: windows-latest
     needs: linuxbuild
     timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        robot_collection: [1, 2]
     steps:
 
     - name: Get rid of disruptive line endings before checkout
@@ -1466,6 +1519,7 @@ jobs:
       env:
         WSLENV: BUILD_SOURCE_BRANCH:LIVE_BRANCH:GITHUB_REF_TYPE
       run: |
+          report_path="$PWD/test/robot/reports/output.xml"
           cd /tmp/stackql-wsl-tests
           BUILDPRERELEASESUFFIX="$(python3 cicd/python/prerelease_suffix.py "$BUILD_SOURCE_BRANCH" "$LIVE_BRANCH")"
           export BUILDPRERELEASESUFFIX
@@ -1485,7 +1539,17 @@ jobs:
           fi
           export PYTHONPATH="$(pwd)/test/python"
           source .venv/bin/activate;
-          python3 cicd/python/build.py --robot-test --config='{ "variables":  { "IS_WSL": true, "SIGNATURE_GENERATOR": "build/signing-fixtures" } }'
+          python3 cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2 --config='{ "variables":  { "IS_WSL": true, "SIGNATURE_GENERATOR": "build/signing-fixtures" } }' &&
+            mkdir -p "$(dirname "$report_path")" &&
+            cp test/robot/reports/output.xml "$report_path"
+
+    - name: Upload wsl coverage report
+      if: success()
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-wsl-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - shell: wsl-bash {0}
       name: Output from mocked functional tests
@@ -1497,7 +1561,7 @@ jobs:
     - shell: wsl-bash {0}
       name: Run robot integration tests
       # This is a hack because if cannot directly access secrets
-      if: env.AZURE_CLIENT_SECRET != ''
+      if: matrix.robot_collection == 1 && env.AZURE_CLIENT_SECRET != ''
       env:
         WSLENV: BUILD_SOURCE_BRANCH:LIVE_BRANCH:GITHUB_REF_TYPE
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -1536,7 +1600,7 @@ jobs:
           fi
 
   macosbuild:
-    name: MacOS Build (${{ matrix.arch }})
+    name: MacOS Build (${{ matrix.arch }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
     strategy:
@@ -1546,9 +1610,15 @@ jobs:
           - runner: macos-15-intel
             arch: amd64
             build_platform: macOS
+            robot_collection: 1
           - runner: macos-15
             arch: arm64
             build_platform: darwin_arm64
+            robot_collection: 1
+          - runner: macos-15
+            arch: arm64
+            build_platform: darwin_arm64
+            robot_collection: 2
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v7.0.1
@@ -1666,7 +1736,15 @@ jobs:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
       if: success() && matrix.arch == 'arm64'
       run: |
-        python cicd/python/build.py --robot-test
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2
+
+    - name: Upload macos-arm64 coverage report
+      if: success() && matrix.arch == 'arm64'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-macos-arm64-shard-${{ matrix.robot_collection }}-of-2
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests
       if: always() && matrix.arch == 'arm64'
@@ -1677,7 +1755,7 @@ jobs:
       uses: actions/upload-artifact@v7.0.1
       if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
       with:
-        name: stackql_darwin_${{ matrix.arch }}_robot_reports
+        name: stackql_darwin_${{ matrix.arch }}_collection_${{ matrix.robot_collection }}_robot_reports
         path: test/robot/reports
 
 
@@ -1685,11 +1763,11 @@ jobs:
       uses: actions/upload-artifact@v7.0.1
       if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
       with:
-        name: stackql_darwin_${{ matrix.arch }}_robot_tmp
+        name: stackql_darwin_${{ matrix.arch }}_collection_${{ matrix.robot_collection }}_robot_tmp
         path: test/robot/functional/tmp
     
     - name: Run robot integration tests
-      if: matrix.arch == 'arm64' && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
+      if: matrix.robot_collection == 1 && matrix.arch == 'arm64' && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
       env:
         AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -1704,7 +1782,7 @@ jobs:
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: success()
+      if: matrix.robot_collection == 1 && success()
       with:
         name: stackql_darwin_${{ matrix.arch }}
         path: build/stackql
@@ -1959,6 +2037,14 @@ jobs:
             platform: linux/amd64
             db_backend: sqlite
             run_integration: true
+            robot_shard_index: 1
+            robot_shard_count: 2
+          - job_name: Docker Test (linux/amd64, sqlite, collection 2)
+            platform: linux/amd64
+            db_backend: sqlite
+            run_integration: false
+            robot_shard_index: 2
+            robot_shard_count: 2
           - job_name: Docker Test (linux/amd64, postgres_tcp, shard 1 of 4)
             platform: linux/amd64
             db_backend: postgres_tcp
@@ -1987,16 +2073,42 @@ jobs:
             platform: linux/arm64
             db_backend: sqlite
             run_integration: false
+            robot_shard_index: 1
+            robot_shard_count: 2
+          - job_name: Docker Test (linux/arm64, sqlite, collection 2)
+            platform: linux/arm64
+            db_backend: sqlite
+            run_integration: false
+            robot_shard_index: 2
+            robot_shard_count: 2
           - job_name: Docker Python Test (linux/amd64, sqlite)
             platform: linux/amd64
             db_backend: sqlite
             image_variant: python
             run_integration: false
+            robot_shard_index: 1
+            robot_shard_count: 2
+          - job_name: Docker Python Test (linux/amd64, sqlite, collection 2)
+            platform: linux/amd64
+            db_backend: sqlite
+            image_variant: python
+            run_integration: false
+            robot_shard_index: 2
+            robot_shard_count: 2
           - job_name: Docker Python Test (linux/arm64, sqlite)
             platform: linux/arm64
             db_backend: sqlite
             image_variant: python
             run_integration: false
+            robot_shard_index: 1
+            robot_shard_count: 2
+          - job_name: Docker Python Test (linux/arm64, sqlite, collection 2)
+            platform: linux/arm64
+            db_backend: sqlite
+            image_variant: python
+            run_integration: false
+            robot_shard_index: 2
+            robot_shard_count: 2
     steps:
     - name: Prepare
       run: |
@@ -2190,7 +2302,7 @@ jobs:
         fi
         sudo rm -rf test/tmp || true
         mkdir -p test/tmp
-        python cicd/python/build.py --robot-test --config='{ "variables":  { "EXECUTION_PLATFORM": "docker" } }'
+        python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_shard_index }}" --robot-shard-count "${{ matrix.robot_shard_count }}" --config='{ "variables":  { "EXECUTION_PLATFORM": "docker" } }'
 
     - name: Run POSTGRES BACKEND robot mocked functional tests
       env:
@@ -2232,7 +2344,6 @@ jobs:
 
     # Consumed by dockertestverify, which asserts that the shards of each
     # (platform, db backend, image variant) group together ran every functional test.
-    # Unsharded legs upload as shard 1 of 1.
     - name: Upload robot output for shard verification
       if: always() && env.CI_IS_EXPRESS != 'true' && env.BUILD_IMAGE_REQUIRED == 'true'
       uses: actions/upload-artifact@v7.0.1

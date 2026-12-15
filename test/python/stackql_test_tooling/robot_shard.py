@@ -62,13 +62,36 @@ class ShardBySuite(ShardByTest):
         if suite.parent is not None:
             return
 
-        leaves = [child for child in self._walk(suite) if child.tests]
+        # Keep suites with shared state together while preserving source order.
+        collections_by_state = []
+        for child in self._walk(suite):
+            if not child.tests:
+                continue
+            suites = [child]
+            tags = {
+                str(tag).lower()
+                for test in child.tests
+                for tag in test.tags
+                if str(tag).lower().startswith(_SHARD_GROUP_TAG_PREFIX)
+            }
+            for other_suites, other_tags in collections_by_state[:]:
+                if tags & other_tags:
+                    suites.extend(other_suites)
+                    tags.update(other_tags)
+                    collections_by_state.remove((other_suites, other_tags))
+            collections_by_state.append((suites, tags))
+
         loads = [0] * self.shard_count
-        for child in sorted(leaves, key=lambda child: (-len(child.tests), child.full_name)):
+        for suites, _ in sorted(
+            collections_by_state,
+            key=lambda group: (-sum(len(child.tests) for child in group[0]), group[0][0].full_name),
+        ):
+            size = sum(len(child.tests) for child in suites)
             index = loads.index(min(loads))
-            loads[index] += len(child.tests)
+            loads[index] += size
             if index + 1 != self.shard_index:
-                child.tests.clear()
+                for child in suites:
+                    child.tests.clear()
 
     def _walk(self, suite):
         yield suite
