@@ -576,7 +576,7 @@ jobs:
 
   linuxtest:
 
-    name: Linux Test
+    name: Linux Test (${{ matrix.registry }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
     needs:
       - linuxbuild
       - test_python_package_build
@@ -585,10 +585,15 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        registry:
-          - test/registry-mocked
-          - test/registry
+        registry: [test/registry-mocked]
+        robot_collection: [1, 2]
+        include:
+          - registry: test/registry
+    env:
+      # The additional matrix leg runs only the live registry probe.
+      ROBOT_COLLECTION_COUNT: ${{ strategy.job-total }}
     timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
     steps:
 
@@ -913,6 +918,11 @@ jobs:
         openssl req -x509 -keyout test/server/mtls/credentials/pg_client_key.pem -out test/server/mtls/credentials/pg_client_cert.pem -config test/server/mtls/openssl.cnf -days 365
         openssl req -x509 -keyout test/server/mtls/credentials/pg_rubbish_key.pem -out test/server/mtls/credentials/pg_rubbish_cert.pem -config test/server/mtls/openssl.cnf -days 365 
 
+    - name: Determine Robot collection count
+      id: collection_count
+      if: matrix.registry == 'test/registry-mocked'
+      run: echo "count=$((ROBOT_COLLECTION_COUNT - 1))" >> "$GITHUB_OUTPUT"
+
     - name: Run robot mocked functional tests
       env:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
@@ -925,8 +935,19 @@ jobs:
             -d test/robot/reports \
             test/robot/functional
         else
-          python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true" } }'
+          python cicd/python/build.py --robot-test \
+          --robot-shard-by-suite \
+          --robot-shard-index "${{ matrix.robot_collection }}" \
+          --robot-shard-count "${{ steps.collection_count.outputs.count }}"  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true" } }'
         fi
+
+    - name: Upload linux-mocked coverage report
+      if: success() && matrix.registry == 'test/registry-mocked'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-mocked-shard-${{ matrix.robot_collection }}-of-${{ steps.collection_count.outputs.count }}
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests
       if: always()
@@ -954,7 +975,7 @@ jobs:
       uses: actions/upload-artifact@v7.0.1
       if: always() && github.repository == 'stackql/stackql-devel' && matrix.registry == 'test/registry-mocked'
       with:
-        name: stackql_linux_robot_reports
+        name: stackql_linux_robot_reports-${{ matrix.robot_collection }}
         path: test/robot/reports
 
     - name: Run robot mocked functional tests with aggressive concurrency
@@ -963,7 +984,18 @@ jobs:
         echo "## Stray flask apps to be killed before robot tests ##"
         pgrep -f flask | xargs kill -9 || true
         echo "## End ##"
-        python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1  } }'
+        python cicd/python/build.py --robot-test \
+          --robot-shard-by-suite \
+          --robot-shard-index "${{ matrix.robot_collection }}" \
+          --robot-shard-count "${{ steps.collection_count.outputs.count }}"  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1  } }'
+
+    - name: Upload linux-aggressive coverage report
+      if: success() && matrix.registry == 'test/registry-mocked'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-aggressive-shard-${{ matrix.robot_collection }}-of-${{ steps.collection_count.outputs.count }}
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
 
     - name: Output from mocked functional tests with aggressive concurrency
       if: always() && matrix.registry != 'test/registry'
@@ -971,7 +1003,7 @@ jobs:
         cat ./test/robot/reports/output.xml
     
     - name: Run robot integration tests
-      if: env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release') && matrix.registry != 'test/registry'
+      if: env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release') && matrix.robot_collection == 1
       env:
         AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -996,18 +1028,54 @@ jobs:
         echo "## Stray flask apps to be killed before robot tests ##"
         pgrep -f flask | xargs kill -9 || true
         echo "## End ##"
-        python cicd/python/build.py --robot-test  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1, "USE_STACKQL_PREINSTALLED": "true"  } }'
+        python cicd/python/build.py --robot-test \
+          --robot-shard-by-suite \
+          --robot-shard-index "${{ matrix.robot_collection }}" \
+          --robot-shard-count "${{ steps.collection_count.outputs.count }}"  --config='{ "variables": { "SHOULD_RUN_DOCKER_EXTERNAL_TESTS": "true", "CONCURRENCY_LIMIT": -1, "USE_STACKQL_PREINSTALLED": "true"  } }'
         stackqlLocation="$(which stackql 2>&1 | head -n 1)"
         stackqlVersion="$(stackql --version 2>&1 | head -n 1)"
         echo "stackql location: ${stackqlLocation}"
         echo "stackql version: ${stackqlVersion}"
     
+    - name: Upload linux-deb coverage report
+      if: success() && matrix.registry == 'test/registry-mocked'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-output-native-linux-deb-shard-${{ matrix.robot_collection }}-of-${{ steps.collection_count.outputs.count }}
+        path: test/robot/reports/output.xml
+        if-no-files-found: error
+
     - name: Output from mocked deb package functional tests
       if: always() && matrix.registry != 'test/registry'
       env:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
       run: |
         cat ./test/robot/reports/output.xml
+
+  linuxtestverify:
+    name: Linux Robot Collection Verification
+    needs: linuxtest
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: actions/setup-python@v7.0.0
+      with:
+        python-version: '3.12'
+    - run: pip3 install -r cicd/requirements.txt
+    - uses: actions/download-artifact@v8.0.1
+      with:
+        path: ${{ runner.temp }}/linux-robot-outputs
+        pattern: robot-output-native-linux-*
+    - name: Verify every functional test ran in each configuration
+      run: |
+        python test/python/stackql_test_tooling/robot_shard.py \
+          --source test/robot/functional \
+          --reports-dir "${{ runner.temp }}/linux-robot-outputs" \
+          --expected-group native-linux-mocked \
+          --expected-group native-linux-aggressive \
+          --expected-group native-linux-deb
+        test "${{ needs.linuxtest.result }}" = success
 
   linuxarmbuild:
     name: Linux arm64 Build
@@ -2236,7 +2304,7 @@ jobs:
       uses: actions/download-artifact@v8.0.1
       with:
         path: ${{ runner.temp }}/robot-outputs
-        pattern: robot-output-*
+        pattern: robot-output-linux-*
 
     # The expected groups are listed explicitly: a group that uploads reports
     # without being listed here fails verification, so a new robot-running
