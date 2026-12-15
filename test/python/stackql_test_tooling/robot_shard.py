@@ -55,6 +55,27 @@ class ShardByTest(SuiteVisitor):
         return group_tags[0] if group_tags else test.full_name
 
 
+class ShardBySuite(ShardByTest):
+    """Assign whole suite files to collections, largest test counts first."""
+
+    def start_suite(self, suite):
+        if suite.parent is not None:
+            return
+
+        leaves = [child for child in self._walk(suite) if child.tests]
+        loads = [0] * self.shard_count
+        for child in sorted(leaves, key=lambda child: (-len(child.tests), child.full_name)):
+            index = loads.index(min(loads))
+            loads[index] += len(child.tests)
+            if index + 1 != self.shard_index:
+                child.tests.clear()
+
+    def _walk(self, suite):
+        yield suite
+        for child in suite.suites:
+            yield from self._walk(child)
+
+
 def _expected_tests(source):
     """Every test in the source tree, parsed with no shard modifier applied."""
     suite = TestSuiteBuilder().build(source)
