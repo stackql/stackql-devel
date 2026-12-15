@@ -82,7 +82,7 @@ jobs:
     # id: test_python_package_build
     name: Test Python Package Build
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     steps:
 
     - name: Check out code into the Go module directory
@@ -114,8 +114,119 @@ jobs:
         path: test/dist
 
 
+  robotfixtures:
+    name: Prepare Robot registry (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {variant: native, host: 127.0.0.1}
+          - {variant: docker, host: host.docker.internal}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: actions/setup-python@v7.0.0
+      with:
+        python-version: '3.12'
+    - name: Generate mock registry
+      run: |
+        python -m pip install PyYAML==6.0.2
+        python test/python/stackql_test_tooling/registry_rewrite.py \
+          --srcdir "$PWD/test/registry/src" \
+          --destdir "$PWD/test/registry-mocked/src" \
+          --replacement-host "${{ matrix.host }}"
+    - name: Upload robot-registry-${{ matrix.variant }}
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-registry-${{ matrix.variant }}
+        path: test/registry-mocked/src
+        if-no-files-found: error
+
+  gotest:
+    name: Go Test (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-amd64, runner: ubuntu-latest}
+          - {platform: linux-arm64, runner: ubuntu-24.04-arm}
+          - {platform: windows-amd64, runner: windows-latest}
+          - {platform: windows-arm64, runner: windows-11-arm}
+          - {platform: darwin-amd64, runner: macos-15-intel}
+          - {platform: darwin-arm64, runner: macos-15}
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: actions/setup-go@v7.0.0
+      with:
+        go-version-file: go.mod
+        cache: true
+    - name: Configure private Go dependencies
+      if: env.GH_ACCESS_TOKEN != ''
+      shell: bash
+      run: git config --global "url.https://${GH_ACCESS_TOKEN}@github.com/.insteadOf" https://github.com/
+    - name: Test
+      run: go test -timeout 1200s -v ./...
+    - name: Install benchstat
+      if: runner.os == 'Linux'
+      run: go install golang.org/x/perf/cmd/benchstat@latest
+
+    - name: Benchmark
+      if: runner.os == 'Linux'
+      run: |
+        outFile="cicd/log/current-bench-nocache.txt"
+        baselineRefFile="cicd/ref/bench/baseline-go-bench.log"
+        thresholdRefFile="cicd/ref/bench/max-threshold-go-bench.log"
+        # Without pipefail a pipeline's status is tee's, so a failing benchmark would pass.
+        set -o pipefail
+        if ! go test -run='^$' -bench . -benchtime=100x -count=6 \
+          --ldflags "-X stackql/internal/stackql/planbuilder.PlanCacheEnabled=false"  \
+          ./... | tee ${outFile}; then
+          echo "Benchmarking run failed"
+          exit 1
+        fi
+        echo "Benchmarking run completed successfully"
+        echo ""
+        echo "##### Raw benchstat on current run #####"
+        echo ""
+        benchstat ${outFile} | tee cicd/log/raw-benchstat.txt
+        echo ""
+        echo "##### Comparing to baseline #####"
+        echo ""
+        benchstat -row .name -table .config -ignore goos,goarch,cpu ${baselineRefFile} ${outFile} | tee cicd/log/comparison-benchstat.txt
+        echo ""
+        echo "##### Comparing to max threshold #####"
+        echo ""
+        benchstat -row .name -table .config -ignore goos,goarch,cpu ${thresholdRefFile} ${outFile} | tee cicd/log/threshold-comparison-benchstat.txt
+        # shellcheck disable=SC2002,SC2062
+        comparisons=$( cat cicd/log/threshold-comparison-benchstat.txt \
+          | sed 's/.*\([+-][0-9][0-9]\.[0-9][0-9]*[%]\).*/\1/' \
+          | grep [+-][0-9][0-9]*\.[0-9][0-9]*[%] \
+        )
+        echo ""
+        echo "##### Comparisons #####"
+        echo ""
+        echo "${comparisons}"
+        # shellcheck disable=SC2062
+        nonNegativeComparisons=$( echo "${comparisons}" \
+          | grep -v [-].* \
+          || true
+        )
+        echo "completed comparison logic"
+        if [ -z "${nonNegativeComparisons}" ]; then
+          echo "All max threshold comparisons are negative: this is acceptable"
+        else
+          echo "Some max threshold comparisons are positive or zero: this is unacceptable"
+          echo ""
+          echo "##### Non-negative comparisons #####"
+          echo "${nonNegativeComparisons}"
+          echo ""
+          exit 1
+        fi
+
   winbuild:
-    name: Windows Build (${{ matrix.isa }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
+    name: Windows Build (${{ matrix.isa }})
     runs-on: ${{ matrix.isa == 'amd64' && 'windows-latest' || 'windows-11-arm' }}
     defaults:
       ## This is a nop hack to prevent actionlint from assuming bash
@@ -124,11 +235,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        robot_collection: [1, 2]
         isa:
           - amd64
           - arm64
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     steps:
 
     - name: Get rid of disruptive line endings before checkout
@@ -153,81 +263,6 @@ jobs:
         cache: pip
         python-version: '3.12' 
         architecture: x64 # needed due to missing arm64 distributions
-
-    - name: Cache Chocolatey packages
-      id: cache-choco
-      uses: actions/cache@v6.1.0
-      env:
-        cache-name: cache-choco-packages
-      with:
-        path: 'C:\Users\${{ env.username }}\AppData\Local\Temp\chocolatey\'
-        key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/chocolatey/**/*.zip', '**/chocolatey/**/*.7z') }}
-        restore-keys: |
-          ${{ runner.os }}-build-${{ env.cache-name }}-
-      
-    - if: ${{ steps.cache-choco.outputs.cache-hit == 'true' }}
-      name: List the state of Chocolatey packages
-      continue-on-error: true
-      run:  |
-           dir "C:\Users\${{ env.username }}\AppData\Local\Temp\chocolatey\"
-
-    - name: Git Ref Parse
-      id: git_ref_parse
-      run: |
-        {
-          echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
-          echo "SOURCE_BRANCH=${GITHUB_REF#refs/heads/}"
-          echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
-        } >> "${GITHUB_STATE}"
-    
-    - name: Choco install openssl
-      uses: crazy-max/ghaction-chocolatey@v4.1.0
-      timeout-minutes: ${{ vars.DEFAULT_LONG_STEP_TIMEOUT_MIN == '' && 40 || vars.DEFAULT_LONG_STEP_TIMEOUT_MIN }}
-      with:
-        args: "install --force openssl --version 3.1.1"
-
-    - name: Choco install packages
-      uses: crazy-max/ghaction-chocolatey@v4.1.0
-      timeout-minutes: ${{ vars.DEFAULT_LONG_STEP_TIMEOUT_MIN == '' && 40 || vars.DEFAULT_LONG_STEP_TIMEOUT_MIN }}
-      with:
-        args: "install --force postgresql13 sqlite"
-
-    # community.chocolatey.org intermittently answers package metadata with a
-    # 504; choco then skips that package yet still exits 0 ("installed 1/1
-    # packages"), and the miss only surfaces ~15 minutes later as a
-    # FileNotFoundError in the export robot tests. Probe for each binary the
-    # tests need, re-install anything missing with backoff, and fail here if
-    # the feed stays down.
-    - name: Verify chocolatey packages (retry on feed timeout)
-      shell: pwsh
-      timeout-minutes: 20
-      run: |
-        $PSNativeCommandUseErrorActionPreference = $false
-        $probes = @(
-          @{ pkg = 'sqlite';       dir = 'C:\ProgramData\chocolatey\lib\SQLite\tools'; exe = 'sqlite3.exe' },
-          @{ pkg = 'postgresql13'; dir = 'C:\Program Files\PostgreSQL\13\bin';          exe = 'psql.exe' }
-        )
-        foreach ($p in $probes) {
-          $hit = $null
-          for ($attempt = 1; $attempt -le 4; $attempt++) {
-            $hit = Get-ChildItem -LiteralPath $p.dir -Filter $p.exe -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($hit) { break }
-            Write-Host "$($p.pkg): $($p.exe) not found under $($p.dir) (attempt $attempt of 4); re-installing"
-            Start-Sleep -Seconds (20 * $attempt)
-            choco install --force --yes $p.pkg
-          }
-          if (-not $hit) { throw "$($p.pkg): $($p.exe) still missing after 4 attempts - chocolatey feed unavailable" }
-          Write-Host "$($p.pkg): OK -> $($hit.FullName)"
-        }
-
-    - name: Install Python dependencies
-      run: |
-        pip3 install -r cicd/requirements.txt
-
-    
-    - name: Generate rewritten registry for simulations
-      run: |
-        python3 test\python\stackql_test_tooling\registry_rewrite.py --srcdir "$pwd\test\registry\src" --destdir "$pwd\test\registry-mocked\src"
 
     - name: Get dependencies
       run: |
@@ -316,9 +351,174 @@ jobs:
 
         build\stackql.exe --help
 
-    - name: Test
+    - name: Upload Artifact
+      # uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v7.0.1
       if: success()
-      run: python cicd/python/build.py --verbose --test
+      with:
+        name: stackql_windows_${{matrix.isa}}
+        path: build/stackql.exe
+
+    - name: Upload MCP client artifact
+      uses: actions/upload-artifact@v7.0.1
+      if: success()
+      with:
+        name: stackql_mcp_client_windows_${{matrix.isa}}
+        path: build/stackql_mcp_client.exe
+
+    - name: Build signing fixture generator
+      env:
+        CGO_ENABLED: '0'
+        GOARCH: ${{ matrix.isa }}
+      run: go build -o build/signing-fixtures.exe ./test/tools/signing-fixtures
+
+    - name: Upload signing fixture generator
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-signing-fixtures-windows-${{ matrix.isa }}
+        path: build/signing-fixtures.exe
+        if-no-files-found: error
+
+  winrobot:
+    name: Windows Robot (${{ matrix.isa }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
+    runs-on: ${{ matrix.isa == 'amd64' && 'windows-latest' || 'windows-11-arm' }}
+    defaults:
+      ## This is a nop hack to prevent actionlint from assuming bash
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        robot_collection: [1, 2]
+        isa:
+          - amd64
+          - arm64
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
+    needs: [winbuild, robotfixtures]
+    env:
+      SIGNATURE_GENERATOR: build/signing-fixtures.exe
+    steps:
+
+    - name: Get rid of disruptive line endings before checkout
+      run: |
+        git config --global core.autocrlf false
+
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@v7.0.1
+
+    - name: Setup Python
+      uses: actions/setup-python@v7.0.0
+
+      with:
+        cache: pip
+        python-version: '3.12'
+        architecture: x64 # needed due to missing arm64 distributions
+
+    - name: Cache Chocolatey packages
+      id: cache-choco
+      uses: actions/cache@v6.1.0
+      env:
+        cache-name: cache-choco-packages
+      with:
+        path: 'C:\Users\${{ env.username }}\AppData\Local\Temp\chocolatey\'
+        key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/chocolatey/**/*.zip', '**/chocolatey/**/*.7z') }}
+        restore-keys: |
+          ${{ runner.os }}-build-${{ env.cache-name }}-
+
+    - if: ${{ steps.cache-choco.outputs.cache-hit == 'true' }}
+      name: List the state of Chocolatey packages
+      continue-on-error: true
+      run:  |
+           dir "C:\Users\${{ env.username }}\AppData\Local\Temp\chocolatey\"
+
+    - name: Git Ref Parse
+      id: git_ref_parse
+      run: |
+        {
+          echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
+          echo "SOURCE_BRANCH=${GITHUB_REF#refs/heads/}"
+          echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
+        } >> "${GITHUB_STATE}"
+
+    - name: Choco install openssl
+      uses: crazy-max/ghaction-chocolatey@v4.1.0
+      timeout-minutes: ${{ fromJSON(vars.DEFAULT_LONG_STEP_TIMEOUT_MIN || '40') }}
+      with:
+        args: "install --force openssl --version 3.1.1"
+
+    - name: Choco install packages
+      uses: crazy-max/ghaction-chocolatey@v4.1.0
+      timeout-minutes: ${{ fromJSON(vars.DEFAULT_LONG_STEP_TIMEOUT_MIN || '40') }}
+      with:
+        args: "install --force postgresql13 sqlite"
+
+    # community.chocolatey.org intermittently answers package metadata with a
+    # 504; choco then skips that package yet still exits 0 ("installed 1/1
+    # packages"), and the miss only surfaces ~15 minutes later as a
+    # FileNotFoundError in the export robot tests. Probe for each binary the
+    # tests need, re-install anything missing with backoff, and fail here if
+    # the feed stays down.
+    - name: Verify chocolatey packages (retry on feed timeout)
+      shell: pwsh
+      timeout-minutes: 20
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $false
+        $probes = @(
+          @{ pkg = 'sqlite';       dir = 'C:\ProgramData\chocolatey\lib\SQLite\tools'; exe = 'sqlite3.exe' },
+          @{ pkg = 'postgresql13'; dir = 'C:\Program Files\PostgreSQL\13\bin';          exe = 'psql.exe' }
+        )
+        foreach ($p in $probes) {
+          $hit = $null
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            $hit = Get-ChildItem -LiteralPath $p.dir -Filter $p.exe -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { break }
+            Write-Host "$($p.pkg): $($p.exe) not found under $($p.dir) (attempt $attempt of 4); re-installing"
+            Start-Sleep -Seconds (20 * $attempt)
+            choco install --force --yes $p.pkg
+          }
+          if (-not $hit) { throw "$($p.pkg): $($p.exe) still missing after 4 attempts - chocolatey feed unavailable" }
+          Write-Host "$($p.pkg): OK -> $($hit.FullName)"
+        }
+
+    - name: Install Python dependencies
+      run: |
+        pip3 install -r cicd/requirements.txt
+
+
+    - name: Download robot-registry-native
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-native
+        path: test/registry-mocked/src
+
+    - name: Download stackql_windows_${{ matrix.isa }}
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_windows_${{ matrix.isa }}
+        path: build
+
+    - name: Download stackql_mcp_client_windows_${{ matrix.isa }}
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_mcp_client_windows_${{ matrix.isa }}
+        path: build
+
+    - name: Download signing fixture generator
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-signing-fixtures-windows-${{ matrix.isa }}
+        path: build
+
+    - name: Set expected build version
+      shell: bash
+      run: |
+        source cicd/version.txt
+        {
+          echo "BUILDMAJORVERSION=$MajorVersion"
+          echo "BUILDMINORVERSION=$MinorVersion"
+          echo "BUILDPATCHVERSION=$GITHUB_RUN_NUMBER"
+        } >> "$GITHUB_ENV"
+        python cicd/python/prerelease_suffix.py "$BUILD_SOURCE_BRANCH" "$LIVE_BRANCH"
 
     - name: Create certificates for robot tests
       run: |
@@ -360,26 +560,10 @@ jobs:
       run: | #Ideally there wiuld be forced kill of flaks here but dont know how to do that in windows
         python cicd/python/build.py --robot-test-integration
 
-    - name: Upload Artifact
-      # uses: actions/upload-artifact@v3
-      uses: actions/upload-artifact@v7.0.1
-      if: matrix.robot_collection == 1 && success()
-      with:
-        name: stackql_windows_${{matrix.isa}}
-        path: build/stackql.exe
-
-    - name: Upload MCP client artifact
-      uses: actions/upload-artifact@v7.0.1
-      if: matrix.robot_collection == 1 && success()
-      with:
-        name: stackql_mcp_client_windows_${{matrix.isa}}
-        path: build/stackql_mcp_client.exe
-
-
   linuxbuild:
     name: Linux Build
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     steps:
 
     - name: Check out code into the Go module directory
@@ -417,24 +601,10 @@ jobs:
             echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
           } >> "${GITHUB_STATE}"
 
-    - name: Install psql
-      run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends postgresql-client
-
-    - name: Install Python dependencies
-      run: |
-        pip3 install -r cicd/requirements.txt
-    
-    - name: Generate rewritten registry for simulations
-      run: |
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
-      
     - name: Get dependencies
       run: |
         git config --global "url.https://${GH_ACCESS_TOKEN}@github.com/.insteadOf" https://github.com/
         go get -v -t -d ./...
-        GOTOOLCHAIN=auto go install golang.org/x/perf/cmd/benchstat@latest
       env:
         GH_ACCESS_TOKEN: ${{env.GH_ACCESS_TOKEN}}
         GOPRIVATE: ${{env.GOPRIVATE}}
@@ -488,63 +658,6 @@ jobs:
       run: |
         python cicd/python/build.py --verbose --build-mcp-client
       
-    - name: Test
-      if: success()
-      run: python cicd/python/build.py --verbose --test
-    
-    - name: Benchmark
-      if: success()
-      run: |
-        outFile="cicd/log/current-bench-nocache.txt"
-        baselineRefFile="cicd/ref/bench/baseline-go-bench.log"
-        thresholdRefFile="cicd/ref/bench/max-threshold-go-bench.log"
-        # Without pipefail a pipeline's status is tee's, so a failing benchmark would pass.
-        set -o pipefail
-        if ! go test -run='^$' -bench . -benchtime=100x -count=6 \
-          --ldflags "-X stackql/internal/stackql/planbuilder.PlanCacheEnabled=false"  \
-          ./... | tee ${outFile}; then
-          echo "Benchmarking run failed"
-          exit 1
-        fi
-        echo "Benchmarking run completed successfully"
-        echo ""
-        echo "##### Raw benchstat on current run #####"
-        echo ""
-        benchstat ${outFile} | tee cicd/log/raw-benchstat.txt
-        echo ""
-        echo "##### Comparing to baseline #####"
-        echo ""
-        benchstat -row .name -table .config -ignore goos,goarch,cpu ${baselineRefFile} ${outFile} | tee cicd/log/comparison-benchstat.txt
-        echo ""
-        echo "##### Comparing to max threshold #####"
-        echo ""
-        benchstat -row .name -table .config -ignore goos,goarch,cpu ${thresholdRefFile} ${outFile} | tee cicd/log/threshold-comparison-benchstat.txt
-        # shellcheck disable=SC2002,SC2062
-        comparisons=$( cat cicd/log/threshold-comparison-benchstat.txt \
-          | sed 's/.*\([+-][0-9][0-9]\.[0-9][0-9]*[%]\).*/\1/' \
-          | grep [+-][0-9][0-9]*\.[0-9][0-9]*[%] \
-        )
-        echo ""
-        echo "##### Comparisons #####"
-        echo ""
-        echo "${comparisons}"
-        # shellcheck disable=SC2062
-        nonNegativeComparisons=$( echo "${comparisons}" \
-          | grep -v [-].* \
-          || true
-        )
-        echo "completed comparison logic"
-        if [ -z "${nonNegativeComparisons}" ]; then
-          echo "All max threshold comparisons are negative: this is acceptable"
-        else
-          echo "Some max threshold comparisons are positive or zero: this is unacceptable"
-          echo ""
-          echo "##### Non-negative comparisons #####"
-          echo "${nonNegativeComparisons}"
-          echo ""
-          exit 1
-        fi
-
     - name: Upload Artifact
       uses: actions/upload-artifact@v7.0.1
       if: success()
@@ -584,10 +697,23 @@ jobs:
         path: |
           ./*.deb
 
+    - name: Build signing fixture generator
+      env:
+        CGO_ENABLED: '0'
+      run: go build -o build/signing-fixtures ./test/tools/signing-fixtures
+
+    - name: Upload signing fixture generator
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-signing-fixtures-linux-amd64
+        path: build/signing-fixtures
+        if-no-files-found: error
+
   linuxtest:
 
     name: Linux Test (${{ matrix.registry }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
     needs:
+      - robotfixtures
       - linuxbuild
       - test_python_package_build
     permissions:
@@ -604,7 +730,8 @@ jobs:
     env:
       # The additional matrix leg runs only the live registry probe.
       ROBOT_COLLECTION_COUNT: ${{ strategy.job-total }}
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+      SIGNATURE_GENERATOR: build/signing-fixtures
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     steps:
 
     - name: Check out code into the Go module directory
@@ -633,10 +760,17 @@ jobs:
         ls -al .
       
     
+    - name: Download signing fixture generator
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-signing-fixtures-linux-amd64
+        path: build
+
     - name: Stackql permissions
       run:  |
         sudo chmod a+rwx build/stackql
         sudo chmod a+rwx build/stackql_mcp_client
+        chmod +x build/signing-fixtures
         ls -al build/stackql
         ls -al build/stackql_mcp_client
         ls -al .
@@ -917,10 +1051,12 @@ jobs:
             sudo nginx -c "$(pwd)/test/tcp/reverse-proxy/nginx/dynamic-sni-proxy.conf"
           fi
     
-    - name: Generate rewritten registry for simulations
-      if: ${{ matrix.registry  != 'test/registry' }}
-      run: |
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
+    - name: Download robot-registry-native
+      if: matrix.registry != 'test/registry'
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-native
+        path: test/registry-mocked/src
 
     - name: Create certificates for robot tests
       run: |
@@ -1064,7 +1200,7 @@ jobs:
 
   nativerobotverify:
     name: Native Robot Collection Verification
-    needs: [linuxtest, linuxarmbuild, winbuild, wsltest, macosbuild]
+    needs: [linuxtest, linuxarmrobot, winrobot, wsltest, macosrobot, gotest]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -1078,8 +1214,10 @@ jobs:
         path: ${{ runner.temp }}/linux-robot-outputs
         pattern: robot-output-native-*
     - name: Verify every functional test ran in each configuration
+      if: ${{ !cancelled() }}
       run: |
         python test/python/stackql_test_tooling/robot_shard.py \
+          --summary-title "Native Robot results" \
           --source test/robot/functional \
           --reports-dir "${{ runner.temp }}/linux-robot-outputs" \
           --expected-group native-linux-mocked \
@@ -1093,19 +1231,16 @@ jobs:
           --expected-group native-wsl \
           --expected-group native-macos-arm64
         test "${{ needs.linuxtest.result }}" = success
-        test "${{ needs.linuxarmbuild.result }}" = success
-        test "${{ needs.winbuild.result }}" = success
+        test "${{ needs.linuxarmrobot.result }}" = success
+        test "${{ needs.winrobot.result }}" = success
         test "${{ needs.wsltest.result }}" = success
-        test "${{ needs.macosbuild.result }}" = success
+        test "${{ needs.macosrobot.result }}" = success
+        test "${{ needs.gotest.result }}" = success
 
   linuxarmbuild:
-    name: Linux arm64 Build${{ matrix.robot_collection > 1 && format(' (collection {0})', matrix.robot_collection) || '' }}
+    name: Linux arm64 Build
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
-    strategy:
-      fail-fast: false
-      matrix:
-        robot_collection: [1, 2]
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     steps:
 
     - name: Check out code into the Go module directory
@@ -1125,33 +1260,10 @@ jobs:
         cache: pip
         python-version: '3.12' 
     
-    - name: Git Ref Parse 
-      id: git_ref_parse
-      run: |
-          {
-            echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
-            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
-            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
-          } >> "${GITHUB_STATE}"
-    
-    - name: Install psql
-      run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends postgresql-client
-
-    - name: Install Python dependencies
-      run: |
-        pip3 install -r cicd/requirements.txt
-    
-    - name: Generate rewritten registry for simulations
-      run: |
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
-      
     - name: Get dependencies
       run: |
         git config --global "url.https://${GH_ACCESS_TOKEN}@github.com/.insteadOf" https://github.com/
         go get -v -t -d ./...
-        GOTOOLCHAIN=auto go install golang.org/x/perf/cmd/benchstat@latest
       env:
         GH_ACCESS_TOKEN: ${{env.GH_ACCESS_TOKEN}}
         GOPRIVATE: ${{env.GOPRIVATE}}
@@ -1205,62 +1317,151 @@ jobs:
       run: |
         python cicd/python/build.py --verbose --build-mcp-client
       
-    - name: Test
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v7.0.1
       if: success()
-      run: python cicd/python/build.py --verbose --test
-    
-    - name: Benchmark
-      if: success()
+      with:
+        name: stackql_linux_arm64
+        path: build/stackql
+
+    - name: prepare deb boilerplate
+      env:
+        pkgCompressType: 'gzip'
+        pkgRoot: '.debpkg'
+        pkgName: 'stackql'
+        pkgVersion: ${{env.BUILDMAJORVERSION}}.${{env.BUILDMINORVERSION}}.${{env.BUILDPATCHVERSION}}
+        pkgArchitecture: 'arm64'
+        pkgMaintainer: 'stackql'
+        pkgDepends: ''
+        pkgHomepage: 'https://stackql.io'
+        pkgDescription: 'stackql treats the internet as a relational database'
+        pkgInstalledSize: ''
+        pkgOwner: '--root-owner-group'
       run: |
-        outFile="cicd/log/current-bench-nocache.txt"
-        baselineRefFile="cicd/ref/bench/baseline-go-bench.log"
-        thresholdRefFile="cicd/ref/bench/max-threshold-go-bench.log"
-        # Without pipefail a pipeline's status is tee's, so a failing benchmark would pass.
-        set -o pipefail
-        if ! go test -run='^$' -bench . -benchtime=100x -count=6 \
-          --ldflags "-X stackql/internal/stackql/planbuilder.PlanCacheEnabled=false"  \
-          ./... | tee ${outFile}; then
-          echo "Benchmarking run failed"
-          exit 1
+        mkdir -p "${pkgRoot}/usr/bin"
+        mkdir -p "${pkgRoot}/DEBIAN"
+        cp -p build/stackql "${pkgRoot}/usr/bin/"
+        if [ -z "$pkgInstalledSize" ]; then
+          pkgRootSizeBytes="$(du --bytes --summarize --exclude=DEBIAN "$pkgRoot"/ | awk '{print $1}')"
+          pkgInstalledSize="$(( (pkgRootSizeBytes + 1024 - 1) / 1024 ))"
         fi
-        echo "Benchmarking run completed successfully"
-        echo ""
-        echo "##### Raw benchstat on current run #####"
-        echo ""
-        benchstat ${outFile} | tee cicd/log/raw-benchstat.txt
-        echo ""
-        echo "##### Comparing to baseline #####"
-        echo ""
-        benchstat -row .name -table .config -ignore goos,goarch,cpu ${baselineRefFile} ${outFile} | tee cicd/log/comparison-benchstat.txt
-        echo ""
-        echo "##### Comparing to max threshold #####"
-        echo ""
-        benchstat -row .name -table .config -ignore goos,goarch,cpu ${thresholdRefFile} ${outFile} | tee cicd/log/threshold-comparison-benchstat.txt
-        # shellcheck disable=SC2002,SC2062
-        comparisons=$( cat cicd/log/threshold-comparison-benchstat.txt \
-          | sed 's/.*\([+-][0-9][0-9]\.[0-9][0-9]*[%]\).*/\1/' \
-          | grep [+-][0-9][0-9]*\.[0-9][0-9]*[%] \
-        )
-        echo ""
-        echo "##### Comparisons #####"
-        echo ""
-        echo "${comparisons}"
-        # shellcheck disable=SC2062
-        nonNegativeComparisons=$( echo "${comparisons}" \
-          | grep -v [-].* \
-          || true
-        )
-        echo "completed comparison logic"
-        if [ -z "${nonNegativeComparisons}" ]; then
-          echo "All max threshold comparisons are negative: this is acceptable"
-        else
-          echo "Some max threshold comparisons are positive or zero: this is unacceptable"
-          echo ""
-          echo "##### Non-negative comparisons #####"
-          echo "${nonNegativeComparisons}"
-          echo ""
-          exit 1
-        fi
+        cat >"${pkgRoot}/DEBIAN/control" <<EOL
+        Package: ${pkgName}
+        Version: ${pkgVersion}
+        Installed-Size: ${pkgInstalledSize}
+        Architecture: ${pkgArchitecture}
+        Maintainer: ${pkgMaintainer}
+        ${pkgDepends}${pkgHomepage}${pkgDescription}
+        EOL
+        DEB_FILE="${pkgName}_${pkgVersion}_${pkgArchitecture}.deb"
+        dpkg-deb -Z"${pkgCompressType}" ${pkgOwner:+"$pkgOwner"} --build "$pkgRoot" "$DEB_FILE"
+        ls ./*.deb
+        echo "file_name=$DEB_FILE"
+
+    - name: Upload deb Artifact
+      uses: actions/upload-artifact@v7.0.1
+      if: success()
+      with:
+        name: arm64-artifact-deb
+        path: |
+          ./*.deb
+
+    - name: Upload stackql_mcp_client_linux_arm64
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: stackql_mcp_client_linux_arm64
+        path: build/stackql_mcp_client
+        if-no-files-found: error
+
+    - name: Build signing fixture generator
+      env:
+        CGO_ENABLED: '0'
+      run: go build -o build/signing-fixtures ./test/tools/signing-fixtures
+
+    - name: Upload signing fixture generator
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-signing-fixtures-linux-arm64
+        path: build/signing-fixtures
+        if-no-files-found: error
+
+  linuxarmrobot:
+    name: Linux arm64 Robot${{ matrix.robot_collection > 1 && format(' (collection {0})', matrix.robot_collection) || '' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        robot_collection: [1, 2]
+    needs: [linuxarmbuild, robotfixtures]
+    env:
+      SIGNATURE_GENERATOR: build/signing-fixtures
+    steps:
+
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@v7.0.1
+
+    - name: Setup Python
+      uses: actions/setup-python@v7.0.0
+      with:
+        cache: pip
+        python-version: '3.12'
+
+    - name: Git Ref Parse
+      id: git_ref_parse
+      run: |
+          {
+            echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
+            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
+            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
+          } >> "${GITHUB_STATE}"
+
+    - name: Install psql
+      run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends postgresql-client
+
+    - name: Install Python dependencies
+      run: |
+        pip3 install -r cicd/requirements.txt
+
+    - name: Download robot-registry-native
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-native
+        path: test/registry-mocked/src
+
+    - name: Download stackql_linux_arm64
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_linux_arm64
+        path: build
+
+    - name: Download stackql_mcp_client_linux_arm64
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_mcp_client_linux_arm64
+        path: build
+
+    - name: Download signing fixture generator
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-signing-fixtures-linux-arm64
+        path: build
+
+    - name: Make downloaded binaries executable
+      run: chmod +x build/stackql build/stackql_mcp_client build/signing-fixtures
+
+    - name: Set expected build version
+      shell: bash
+      run: |
+        source cicd/version.txt
+        {
+          echo "BUILDMAJORVERSION=$MajorVersion"
+          echo "BUILDMINORVERSION=$MinorVersion"
+          echo "BUILDPATCHVERSION=$GITHUB_RUN_NUMBER"
+        } >> "$GITHUB_ENV"
+        python cicd/python/prerelease_suffix.py "$BUILD_SOURCE_BRANCH" "$LIVE_BRANCH"
 
     - name: Create certificates for robot tests
       run: |
@@ -1325,64 +1526,18 @@ jobs:
         echo "## End ##"
         python cicd/python/build.py --robot-test-integration
 
-    - name: Upload Artifact
-      uses: actions/upload-artifact@v7.0.1
-      if: matrix.robot_collection == 1 && success()
+    - name: Download arm64-artifact-deb
+      uses: actions/download-artifact@v8.0.1
       with:
-        name: stackql_linux_arm64
-        path: build/stackql
+        name: arm64-artifact-deb
+        path: deb_test
 
-    - name: prepare deb boilerplate
-      env:
-        pkgCompressType: 'gzip'
-        pkgRoot: '.debpkg'
-        pkgName: 'stackql'
-        pkgVersion: ${{env.BUILDMAJORVERSION}}.${{env.BUILDMINORVERSION}}.${{env.BUILDPATCHVERSION}}
-        pkgArchitecture: 'arm64'
-        pkgMaintainer: 'stackql'
-        pkgDepends: ''
-        pkgHomepage: 'https://stackql.io'
-        pkgDescription: 'stackql treats the internet as a relational database'
-        pkgInstalledSize: ''
-        pkgOwner: '--root-owner-group'
-      run: |
-        mkdir -p "${pkgRoot}/usr/bin"
-        mkdir -p "${pkgRoot}/DEBIAN"
-        cp -p build/stackql "${pkgRoot}/usr/bin/"
-        if [ -z "$pkgInstalledSize" ]; then
-          pkgRootSizeBytes="$(du --bytes --summarize --exclude=DEBIAN "$pkgRoot"/ | awk '{print $1}')"
-          pkgInstalledSize="$(( (pkgRootSizeBytes + 1024 - 1) / 1024 ))"
-        fi
-        cat >"${pkgRoot}/DEBIAN/control" <<EOL
-        Package: ${pkgName}
-        Version: ${pkgVersion}
-        Installed-Size: ${pkgInstalledSize}
-        Architecture: ${pkgArchitecture}
-        Maintainer: ${pkgMaintainer}
-        ${pkgDepends}${pkgHomepage}${pkgDescription}
-        EOL
-        sudo apt-get update -yqq && \
-        sudo apt-get install -y \
-            devscripts \
-            build-essential \
-            cdbs
-        DEB_FILE="${pkgName}_${pkgVersion}_${pkgArchitecture}.deb"
-        dpkg-deb -Z"${pkgCompressType}" ${pkgOwner:+"$pkgOwner"} --build "$pkgRoot" "$DEB_FILE"     
-        ls ./*.deb
-        echo "file_name=$DEB_FILE"
-    
     - name: install and test deb package
       env:
-        pkgName: 'stackql'
-        pkgVersion: ${{env.BUILDMAJORVERSION}}.${{env.BUILDMINORVERSION}}.${{env.BUILDPATCHVERSION}}
-        pkgArchitecture: 'arm64'
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
         IS_SKIP_MCP_TEST: 'true'
       run: |
-        mkdir -p deb_test
-        DEB_FILE="${pkgName}_${pkgVersion}_${pkgArchitecture}.deb"
-        cp "${DEB_FILE}" deb_test/
-        sudo dpkg -i "./deb_test/${DEB_FILE}"
+        sudo dpkg -i deb_test/*.deb
         sudo apt-get install -f
         echo "## Stray flask apps to be killed before robot tests ##"
         pgrep -f flask | xargs kill -9 || true
@@ -1406,19 +1561,11 @@ jobs:
       run: |
         cat ./test/robot/reports/output.xml
 
-    - name: Upload deb Artifact
-      uses: actions/upload-artifact@v7.0.1
-      if: matrix.robot_collection == 1 && success()
-      with:
-        name: arm64-artifact-deb
-        path: |
-          ./*.deb
-
   wsltest:
     name: WSL Test${{ matrix.robot_collection > 1 && format(' (collection {0})', matrix.robot_collection) || '' }}
     runs-on: windows-latest
-    needs: linuxbuild
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    needs: [linuxbuild, robotfixtures]
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1432,18 +1579,11 @@ jobs:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v7.0.1
 
-    - name: Setup Go for signing fixtures
-      uses: actions/setup-go@v7.0.0
+    - name: Download signing fixture generator
+      uses: actions/download-artifact@v8.0.1
       with:
-        go-version-file: go.mod
-        cache: false
-
-    - name: Build Linux signing fixture generator
-      env:
-        GOOS: linux
-        GOARCH: amd64
-        CGO_ENABLED: '0'
-      run: go build -o build/signing-fixtures ./test/tools/signing-fixtures
+        name: robot-signing-fixtures-linux-amd64
+        path: build
 
     - name: Download Artifact
       # uses: actions/download-artifact@v3
@@ -1459,6 +1599,12 @@ jobs:
         name: stackql_mcp_client_linux_amd64
         path: build
     
+    - name: Download robot-registry-native
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-native
+        path: test/registry-mocked/src
+
     - name: Setup WSL with dependencies
       # uses: Vampire/setup-wsl@v1
       uses: Vampire/setup-wsl@v7.0.0
@@ -1499,13 +1645,6 @@ jobs:
         source .venv/bin/activate; 
         pip3 install -r cicd/requirements.txt;
     
-    - shell: wsl-bash {0}
-      name: Generate rewritten registry for simulations
-      run: |
-        cd /tmp/stackql-wsl-tests
-        source .venv/bin/activate;
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
-
     - shell: wsl-bash {0}
       name: Create certificates for robot tests
       run: |
@@ -1600,9 +1739,9 @@ jobs:
           fi
 
   macosbuild:
-    name: MacOS Build (${{ matrix.arch }}${{ matrix.robot_collection > 1 && format(', collection {0}', matrix.robot_collection) || '' }})
+    name: MacOS Build (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1610,15 +1749,9 @@ jobs:
           - runner: macos-15-intel
             arch: amd64
             build_platform: macOS
-            robot_collection: 1
           - runner: macos-15
             arch: arm64
             build_platform: darwin_arm64
-            robot_collection: 1
-          - runner: macos-15
-            arch: arm64
-            build_platform: darwin_arm64
-            robot_collection: 2
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v7.0.1
@@ -1637,37 +1770,6 @@ jobs:
         cache: pip
         python-version: '3.12' 
     
-    - name: Git Ref Parse
-      id: git_ref_parse
-      run: |
-          {
-            echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
-            echo "SOURCE_BRANCH=${GITHUB_REF#refs/heads/}"
-            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
-          } >> "${GITHUB_STATE}"
-
-    - name: Install Various dependencies
-      if: matrix.arch == 'arm64'
-      run: |
-        brew unlink libpq || true
-        brew install libpq@16
-        
-        # Use overwrite to force the links for version 16
-        brew link --force --overwrite libpq@16
-        
-        # Update PATH so the CI finds the brew version of psql;
-        # the prefix is resolved because it differs on Apple Silicon.
-        echo "$(brew --prefix libpq@16)/bin" >> "$GITHUB_PATH"
-        
-        pip3 install -r cicd/requirements.txt
-        
-        "$(brew --prefix libpq@16)/bin/psql" --version
-    
-    - name: Generate rewritten registry for simulations
-      if: matrix.arch == 'arm64'
-      run: |
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
-
     - name: Get dependencies
       run: |
         git config --global "url.https://${GH_ACCESS_TOKEN}@github.com/.insteadOf" https://github.com/
@@ -1720,12 +1822,120 @@ jobs:
         python cicd/python/build.py --verbose --build 
         python cicd/python/build.py --verbose --build-mcp-client
 
-    - name: Test
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v7.0.1
       if: success()
-      run: python cicd/python/build.py --verbose --test
+      with:
+        name: stackql_darwin_${{ matrix.arch }}
+        path: build/stackql
+
+    - name: Upload stackql_mcp_client_darwin_arm64
+      if: matrix.arch == 'arm64'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: stackql_mcp_client_darwin_arm64
+        path: build/stackql_mcp_client
+        if-no-files-found: error
+
+    - name: Build signing fixture generator
+      if: matrix.arch == 'arm64'
+      env:
+        CGO_ENABLED: '0'
+      run: go build -o build/signing-fixtures ./test/tools/signing-fixtures
+
+    - name: Upload signing fixture generator
+      if: matrix.arch == 'arm64'
+      uses: actions/upload-artifact@v7.0.1
+      with:
+        name: robot-signing-fixtures-darwin-arm64
+        path: build/signing-fixtures
+        if-no-files-found: error
+
+  macosrobot:
+    name: macOS arm64 Robot (collection ${{ matrix.robot_collection }})
+    runs-on: macos-15
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
+    needs: [macosbuild, robotfixtures]
+    strategy:
+      fail-fast: false
+      matrix:
+        robot_collection: [1, 2]
+    env:
+      SIGNATURE_GENERATOR: build/signing-fixtures
+    steps:
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@v7.0.1
+
+    - name: Setup Python
+      uses: actions/setup-python@v7.0.0
+      with:
+        cache: pip
+        python-version: '3.12'
+
+    - name: Git Ref Parse
+      id: git_ref_parse
+      run: |
+          {
+            echo "SOURCE_NAME=${GITHUB_REF#refs/*/}"
+            echo "SOURCE_BRANCH=${GITHUB_REF#refs/heads/}"
+            echo "SOURCE_TAG=${GITHUB_REF#refs/tags/}"
+          } >> "${GITHUB_STATE}"
+
+    - name: Install Various dependencies
+      run: |
+        brew unlink libpq || true
+        brew install libpq@16
+
+        # Use overwrite to force the links for version 16
+        brew link --force --overwrite libpq@16
+
+        # Update PATH so the CI finds the brew version of psql;
+        # the prefix is resolved because it differs on Apple Silicon.
+        echo "$(brew --prefix libpq@16)/bin" >> "$GITHUB_PATH"
+
+        pip3 install -r cicd/requirements.txt
+
+        "$(brew --prefix libpq@16)/bin/psql" --version
+
+    - name: Download robot-registry-native
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-native
+        path: test/registry-mocked/src
+
+    - name: Download stackql_darwin_arm64
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_darwin_arm64
+        path: build
+
+    - name: Download stackql_mcp_client_darwin_arm64
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: stackql_mcp_client_darwin_arm64
+        path: build
+
+    - name: Download signing fixture generator
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-signing-fixtures-darwin-arm64
+        path: build
+
+    - name: Make downloaded binaries executable
+      run: chmod +x build/stackql build/stackql_mcp_client build/signing-fixtures
+
+    - name: Set expected build version
+      shell: bash
+      run: |
+        source cicd/version.txt
+        {
+          echo "BUILDMAJORVERSION=$MajorVersion"
+          echo "BUILDMINORVERSION=$MinorVersion"
+          echo "BUILDPATCHVERSION=$GITHUB_RUN_NUMBER"
+        } >> "$GITHUB_ENV"
+        python cicd/python/prerelease_suffix.py "$BUILD_SOURCE_BRANCH" "$LIVE_BRANCH"
 
     - name: Create certificates for robot tests
-      if: matrix.arch == 'arm64'
       run: |
         openssl req -x509 -keyout test/server/mtls/credentials/pg_server_key.pem -out test/server/mtls/credentials/pg_server_cert.pem -config test/server/mtls/openssl.cnf -days 365
         openssl req -x509 -keyout test/server/mtls/credentials/pg_client_key.pem -out test/server/mtls/credentials/pg_client_cert.pem -config test/server/mtls/openssl.cnf -days 365
@@ -1734,12 +1944,12 @@ jobs:
     - name: Run robot mocked functional tests
       env:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
-      if: success() && matrix.arch == 'arm64'
+      if: success()
       run: |
         python cicd/python/build.py --robot-test --robot-shard-by-suite --robot-shard-index "${{ matrix.robot_collection }}" --robot-shard-count 2
 
     - name: Upload macos-arm64 coverage report
-      if: success() && matrix.arch == 'arm64'
+      if: success()
       uses: actions/upload-artifact@v7.0.1
       with:
         name: robot-output-native-macos-arm64-shard-${{ matrix.robot_collection }}-of-2
@@ -1747,27 +1957,27 @@ jobs:
         if-no-files-found: error
 
     - name: Output from mocked functional tests
-      if: always() && matrix.arch == 'arm64'
+      if: always()
       run: |
         cat ./test/robot/reports/output.xml
 
     - name: Upload Robot Reports Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
+      if: always() && github.repository == 'stackql/stackql-devel'
       with:
-        name: stackql_darwin_${{ matrix.arch }}_collection_${{ matrix.robot_collection }}_robot_reports
+        name: stackql_darwin_arm64_collection_${{ matrix.robot_collection }}_robot_reports
         path: test/robot/reports
 
 
     - name: Upload Robot Tmp Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
+      if: always() && github.repository == 'stackql/stackql-devel'
       with:
-        name: stackql_darwin_${{ matrix.arch }}_collection_${{ matrix.robot_collection }}_robot_tmp
+        name: stackql_darwin_arm64_collection_${{ matrix.robot_collection }}_robot_tmp
         path: test/robot/functional/tmp
     
     - name: Run robot integration tests
-      if: matrix.robot_collection == 1 && matrix.arch == 'arm64' && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
+      if: matrix.robot_collection == 1 && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
       env:
         AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -1780,26 +1990,10 @@ jobs:
         echo "## End ##"
         python cicd/python/build.py --robot-test-integration
 
-    - name: Upload Artifact
-      uses: actions/upload-artifact@v7.0.1
-      if: matrix.robot_collection == 1 && success()
-      with:
-        name: stackql_darwin_${{ matrix.arch }}
-        path: build/stackql
-
-  ## Docker Build and Push Jobs
-  ## based loosely on patterns described in:
-  ##    - https://docs.docker.com/build/ci/github-actions/multi-platform/#distribute-build-across-multiple-runners
-  ##    - https://docs.docker.com/build/ci/github-actions/share-image-jobs/
-  ##
-  ## NOTE: The QEMU build for linux/arm64 is very slow.  On the order of 30 minutes.  This is currently unavoidable.
-  ##
-  ## TODO: Migrate linux/arm64 docker build to native once GHA supports this platform as a first class citizen.
-  ##
   dockerbuild:
     name: Docker Build
     runs-on: ${{  matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2026,9 +2220,10 @@ jobs:
       IS_DOCKER: 'true'
     name: ${{ matrix.job_name }}
     needs:
+      - robotfixtures
       - dockerbuild
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ vars.DEFAULT_JOB_TIMEOUT_MIN == '' && 120 || vars.DEFAULT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_JOB_TIMEOUT_MIN || '120') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2271,12 +2466,13 @@ jobs:
       run: |
         pip3 install -r cicd/requirements.txt
     
-    - name: Generate rewritten registry for simulations
+    - name: Download robot-registry-docker
       if: env.BUILD_IMAGE_REQUIRED == 'true'
-      run: |
-        python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src" --replacement-host=host.docker.internal
+      uses: actions/download-artifact@v8.0.1
+      with:
+        name: robot-registry-docker
+        path: test/registry-mocked/src
 
-    
     - name: Create certificates for robot tests
       if: env.BUILD_IMAGE_REQUIRED == 'true'
       run: |
@@ -2294,7 +2490,7 @@ jobs:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
         IS_SKIP_MCP_TEST: 'true'
       if: success() && env.CI_IS_EXPRESS != 'true' && env.BUILD_IMAGE_REQUIRED == 'true' && matrix.db_backend == 'sqlite'
-      timeout-minutes: ${{ vars.DEFAULT_LONG_STEP_TIMEOUT_MIN == '' && 40 || vars.DEFAULT_LONG_STEP_TIMEOUT_MIN }}
+      timeout-minutes: ${{ fromJSON(vars.DEFAULT_LONG_STEP_TIMEOUT_MIN || '40') }}
       run: |
         if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
           printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin \
@@ -2311,7 +2507,7 @@ jobs:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
         IS_SKIP_MCP_TEST: 'true'
       if: success() && env.CI_IS_EXPRESS != 'true' && matrix.platform == 'linux/amd64' && env.BUILD_IMAGE_REQUIRED == 'true' && matrix.db_backend == 'postgres_tcp'
-      timeout-minutes: ${{ vars.DEFAULT_STEP_TIMEOUT_MIN == '' && 20 || vars.DEFAULT_STEP_TIMEOUT_MIN }}
+      timeout-minutes: ${{ fromJSON(vars.DEFAULT_STEP_TIMEOUT_MIN || '20') }}
       run: |
         if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
           printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin \
@@ -2379,8 +2575,9 @@ jobs:
     name: Docker Test Shard Verification
     needs:
       - dockertest
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ vars.DEFAULT_SHORT_JOB_TIMEOUT_MIN == '' && 15 || vars.DEFAULT_SHORT_JOB_TIMEOUT_MIN }}
+    timeout-minutes: ${{ fromJSON(vars.DEFAULT_SHORT_JOB_TIMEOUT_MIN || '15') }}
     steps:
 
     - name: Check out code into the Go module directory
@@ -2421,9 +2618,15 @@ jobs:
     # without being listed here fails verification, so a new robot-running
     # dockertest leg cannot go unverified.
     - name: Verify every functional test ran in each group
-      if: env.ROBOT_RUN_REQUIRED == 'true'
+      if: ${{ !cancelled() }}
       run: |
+        verification_options=()
+        if [ "$ROBOT_RUN_REQUIRED" = false ]; then
+          verification_options+=(--skip-reason "Docker Robot was skipped by this run's workflow conditions.")
+        fi
         python test/python/stackql_test_tooling/robot_shard.py \
+          --summary-title "Docker Robot results" \
+          "${verification_options[@]}" \
           --source test/robot/functional \
           --reports-dir "${{ runner.temp }}/robot-outputs" \
           --expected-group linux-amd64-sqlite \
@@ -2431,6 +2634,7 @@ jobs:
           --expected-group linux-arm64-sqlite \
           --expected-group linux-amd64-sqlite-python \
           --expected-group linux-arm64-sqlite-python
+        test "${{ needs.dockertest.result }}" = success
 
   dockermerge:
     name: Docker merge (${{ matrix.variant }})
