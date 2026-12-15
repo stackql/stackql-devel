@@ -1542,12 +1542,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel macOS is a maintainer opt-in while the hosted runner remains available.
-        include: >-
-          ${{ fromJSON(format(
-            '[{{"runner":"macos-15","arch":"arm64","build_platform":"darwin_arm64"}}{0}]',
-            vars.IS_SUPPORT_MAC_INTEL == 'true' && ',{"runner":"macos-15-intel","arch":"amd64","build_platform":"macOS"}' || ''
-          )) }}
+        include:
+          - runner: macos-15-intel
+            arch: amd64
+            build_platform: macOS
+          - runner: macos-15
+            arch: arm64
+            build_platform: darwin_arm64
     steps:
     - name: Check out code into the Go module directory
       uses: actions/checkout@v7.0.1
@@ -1576,6 +1577,7 @@ jobs:
           } >> "${GITHUB_STATE}"
 
     - name: Install Various dependencies
+      if: matrix.arch == 'arm64'
       run: |
         brew unlink libpq || true
         brew install libpq@16
@@ -1592,6 +1594,7 @@ jobs:
         "$(brew --prefix libpq@16)/bin/psql" --version
     
     - name: Generate rewritten registry for simulations
+      if: matrix.arch == 'arm64'
       run: |
         python3 test/python/stackql_test_tooling/registry_rewrite.py --srcdir "$(pwd)/test/registry/src" --destdir "$(pwd)/test/registry-mocked/src"
 
@@ -1652,6 +1655,7 @@ jobs:
       run: python cicd/python/build.py --verbose --test
 
     - name: Create certificates for robot tests
+      if: matrix.arch == 'arm64'
       run: |
         openssl req -x509 -keyout test/server/mtls/credentials/pg_server_key.pem -out test/server/mtls/credentials/pg_server_cert.pem -config test/server/mtls/openssl.cnf -days 365
         openssl req -x509 -keyout test/server/mtls/credentials/pg_client_key.pem -out test/server/mtls/credentials/pg_client_cert.pem -config test/server/mtls/openssl.cnf -days 365
@@ -1660,18 +1664,18 @@ jobs:
     - name: Run robot mocked functional tests
       env:
         PYTHONPATH: '${{ env.PYTHONPATH }}:${{ github.workspace }}/test/python'
-      if: success()
+      if: success() && matrix.arch == 'arm64'
       run: |
         python cicd/python/build.py --robot-test
 
     - name: Output from mocked functional tests
-      if: always()
+      if: always() && matrix.arch == 'arm64'
       run: |
         cat ./test/robot/reports/output.xml
 
     - name: Upload Robot Reports Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: always() && github.repository == 'stackql/stackql-devel'
+      if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
       with:
         name: stackql_darwin_${{ matrix.arch }}_robot_reports
         path: test/robot/reports
@@ -1679,13 +1683,13 @@ jobs:
 
     - name: Upload Robot Tmp Artifact
       uses: actions/upload-artifact@v7.0.1
-      if: always() && github.repository == 'stackql/stackql-devel'
+      if: always() && matrix.arch == 'arm64' && github.repository == 'stackql/stackql-devel'
       with:
         name: stackql_darwin_${{ matrix.arch }}_robot_tmp
         path: test/robot/functional/tmp
     
     - name: Run robot integration tests
-      if: env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
+      if: matrix.arch == 'arm64' && env.AZURE_CLIENT_SECRET != '' && startsWith(env.STATE_SOURCE_TAG, 'build-release')
       env:
         AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
         AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
