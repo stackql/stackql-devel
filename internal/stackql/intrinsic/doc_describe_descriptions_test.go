@@ -2,7 +2,9 @@ package intrinsic_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"os"
 	"path/filepath"
 	"testing"
@@ -224,3 +226,13 @@ func TestDescribeExtendedWithoutRowSchema(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func (c *describeCtx) GetExecutionContext() context.Context {
+	call, err := testCallFactory.NewCall(context.Background(), omnisdk.CallBinding{Subject: "test", Tenant: "test", Issuer: "test", Method: "test"})
+	if err != nil {
+		panic(err)
+	}
+	return call
+}
+
+var testCallFactory = omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true})

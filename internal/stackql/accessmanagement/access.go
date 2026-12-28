@@ -22,6 +22,7 @@ import (
 
 // Config is host-owned configuration, never accepted from SQL or provider predicates.
 type Config struct {
+	PostgresUsers          map[string]string    `json:"postgres_users"`
 	Type                   string               `json:"type"`
 	Tokens                 []BearerToken        `json:"tokens"`
 	ClientCAPEM            string               `json:"client_ca_pem"`
@@ -52,6 +53,8 @@ type Manager interface {
 	Establish(context.Context) (authorization.Session, context.Context, context.CancelFunc, error)
 }
 type manager struct {
+	users           verifiers
+	issuer          string
 	mode            string
 	tlsConfig       *tls.Config
 	authenticator   authentication.Authenticator
@@ -132,6 +135,10 @@ func newManager(cfg Config, directory principal.Directory) (Manager, error) {
 	if cfg.Type == "" {
 		cfg.Type = "jwt"
 	}
+	users, err := postgresVerifiers(cfg)
+	if err != nil {
+		return nil, err
+	}
 	verifier, transport, err := configuredAuthenticator(cfg)
 	if err != nil {
 		return nil, err
@@ -144,7 +151,7 @@ func newManager(cfg Config, directory principal.Directory) (Manager, error) {
 	if lifetime == 0 {
 		lifetime = defaultSessionLifetime
 	}
-	return &manager{
+	return &manager{users: users, issuer: cfg.Issuer,
 		mode: cfg.Type, tlsConfig: transport, authenticator: verifier,
 		directory: directory, authorizer: policy, lifetime: lifetime, enforceDeadline: cfg.EnforceSessionDeadline,
 	}, nil
@@ -152,6 +159,8 @@ func newManager(cfg Config, directory principal.Directory) (Manager, error) {
 
 func configuredAuthenticator(cfg Config) (authentication.Authenticator, *tls.Config, error) {
 	switch cfg.Type {
+	case postgresMode:
+		return nil, nil, nil
 	case "jwt":
 		if len(cfg.Tokens) != 0 || cfg.ClientCAPEM != "" || cfg.CertificateIdentity != "" {
 			return nil, nil, errors.New("JWT configuration contains another authentication mode")
@@ -273,7 +282,17 @@ func (m *manager) Establish(ctx context.Context) (authorization.Session, context
 	if !remote && m.mode != "local_os" {
 		evidence.Token = os.Getenv("STACKQL_CALLER_TOKEN")
 	}
-	identity, err := m.authenticator.Authenticate(ctx, evidence)
+	var identity principal.Identity
+	var err error
+	if m.mode == postgresMode {
+		login, ok := ctx.Value(postgresKey{}).(postgresLogin)
+		if !ok || login.authority != m || login.identity == nil {
+			return nil, nil, nil, loginFailure
+		}
+		identity = login.identity
+	} else {
+		identity, err = m.authenticator.Authenticate(ctx, evidence)
+	}
 	if err != nil {
 		return nil, nil, nil, errors.New("caller authentication failed")
 	}
@@ -286,7 +305,7 @@ func (m *manager) Establish(ctx context.Context) (authorization.Session, context
 		cancel()
 		return nil, nil, nil, errors.New("caller identity resolution failed")
 	}
-	return caller, caller.Context(execution), cancel, nil
+	return caller, caller.Context(context.WithValue(execution, issuerKey{}, identity.Issuer())), cancel, nil
 }
 
 // executionContext preserves caller timeouts; credential-derived limits are opt-in.
@@ -314,4 +333,27 @@ func (m *manager) executionContext(
 	}
 	execution, cancel := context.WithDeadline(ctx, deadline)
 	return execution, cancel, nil
+}
+
+type oauthKey struct{}
+type oauthSubject struct {
+	id      string
+	expires time.Time
+}
+
+// WithOAuthSubject binds the resource server's verified subject to the request.
+func WithOAuthSubject(ctx context.Context, id string, expires time.Time) context.Context {
+	return context.WithValue(ctx, oauthKey{}, oauthSubject{id, expires})
+}
+func OAuthSubject(ctx context.Context) (string, time.Time) {
+	s, _ := ctx.Value(oauthKey{}).(oauthSubject)
+	return s.id, s.expires
+}
+
+type issuerKey struct{}
+
+func Issuer(ctx context.Context) string { s, _ := ctx.Value(issuerKey{}).(string); return s }
+func Remote(ctx context.Context) bool {
+	_, ok := ctx.Value(evidenceKey{}).(authentication.Evidence)
+	return ok
 }

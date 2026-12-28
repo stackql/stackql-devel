@@ -9,8 +9,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/sirupsen/logrus"
+	"github.com/stackql-labs/omnisdk/public/authentication"
 	"github.com/stackql/psql-wire/pkg/sqldata"
+	"github.com/stackql/stackql/internal/stackql/accessmanagement"
 	"github.com/stackql/stackql/internal/stackql/buildinfo"
 	"github.com/stackql/stackql/internal/stackql/handler"
 	"github.com/stackql/stackql/internal/stackql/internal_data_transfer/internaldto"
@@ -713,6 +716,12 @@ func (b *stackqlMCPService) PullProvider(ctx context.Context, input dto.Registry
 func (b *stackqlMCPService) withContext(ctx context.Context) *stackqlMCPService {
 	cloned := *b
 	cloned.handlerCtx = b.handlerCtx.NewClientContext()
+	if mcp_server.IsHTTPCall(ctx) && !accessmanagement.Remote(ctx) {
+		ctx = accessmanagement.WithEvidence(ctx, authentication.Evidence{})
+		if info := auth.TokenInfoFromContext(ctx); info != nil && info.UserID != "" {
+			ctx = accessmanagement.WithOAuthSubject(ctx, info.UserID, info.Expiration)
+		}
+	}
 	cloned.handlerCtx.SetExecutionContext(ctx)
 	return &cloned
 }

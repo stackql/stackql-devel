@@ -74,17 +74,29 @@ func (o *omniOrchestrator) ProcessQueryOrQueries(hc handler.HandlerContext) ([]i
 }
 func transactionCaller(host providerTransactionHost) (context.Context, func(), error) {
 	originalCtx, originalCaller := host.GetExecutionContext(), host.GetCaller()
-	manager := host.GetAccessManager()
-	if manager == nil {
-		return originalCtx, func() {}, nil
+	ctx := originalCtx
+	cancel := func() {}
+	if manager := host.GetAccessManager(); manager != nil {
+		caller, authCtx, release, err := manager.Establish(originalCtx)
+		if err != nil {
+			return nil, func() {}, err
+		}
+		ctx, cancel = authCtx, release
+		host.SetCaller(caller)
 	}
-	caller, ctx, cancel, err := manager.Establish(originalCtx)
+	call, err := handler.BeginCall(host, ctx)
 	if err != nil {
+		host.SetCaller(originalCaller)
+		cancel()
 		return nil, func() {}, err
 	}
-	host.SetCaller(caller)
-	host.SetExecutionContext(ctx)
-	return ctx, func() { host.SetExecutionContext(originalCtx); host.SetCaller(originalCaller); cancel() }, nil
+	host.SetExecutionContext(call)
+	return call, func() {
+		host.SetExecutionContext(originalCtx)
+		host.SetCaller(originalCaller)
+		_ = call.Close()
+		cancel()
+	}, nil
 }
 func executeProviderSQL(host providerTransactionHost, ctx context.Context, sql string) internaldto.ExecutorOutput {
 	local := host.Clone()
@@ -131,7 +143,7 @@ func (o *omniOrchestrator) transactionQuery(
 		return rollbackTransaction(host, session, handle)
 	case *sqlparser.Commit:
 		if err = drain(); err == nil {
-			err = session.Commit(ctx, handle)
+			err = session.Commit(omnisdk.ClientFromContext(ctx), handle)
 		}
 		if err != nil {
 			return withError(output, err)
@@ -141,7 +153,7 @@ func (o *omniOrchestrator) transactionQuery(
 	case *sqlparser.Insert, *sqlparser.Update, *sqlparser.Delete:
 		queued, admissionErr := queueProviderMutation(host, ctx, session, handle, statement)
 		if admissionErr != nil {
-			_ = session.Abort(ctx, handle, admissionErr)
+			_ = session.Abort(omnisdk.ClientFromContext(ctx), handle, admissionErr)
 			return providerTransactionError(admissionErr)
 		}
 		if queued {
@@ -164,7 +176,7 @@ func (o *omniOrchestrator) transactionQuery(
 	// Normal submission owns its fresh authentication context and streaming lifetime.
 	result := executeProviderSQL(host, requestCtx, sql)
 	if result.GetError() != nil {
-		_ = session.Abort(ctx, handle, result.GetError())
+		_ = session.Abort(omnisdk.ClientFromContext(ctx), handle, result.GetError())
 	}
 	return append(output, result)
 }
@@ -180,7 +192,7 @@ func withError(output []internaldto.ExecutorOutput, err error) []internaldto.Exe
 func abortTransaction(ctx context.Context, session *omnisdk.TransactionSession,
 	handle omnisdk.TransactionHandle, err error,
 ) []internaldto.ExecutorOutput {
-	_ = session.Abort(ctx, handle, err)
+	_ = session.Abort(omnisdk.ClientFromContext(ctx), handle, err)
 	return providerTransactionError(err)
 }
 
@@ -206,7 +218,7 @@ func rejectStatement(host providerTransactionHost, cause error) []internaldto.Ex
 		return markTransactionFailures(providerTransactionError(errors.Join(cause, authErr)))
 	}
 	defer finish()
-	cause = errors.Join(cause, session.Abort(ctx, handle, cause))
+	cause = errors.Join(cause, session.Abort(omnisdk.ClientFromContext(ctx), handle, cause))
 	return markTransactionFailures(providerTransactionError(cause))
 }
 
@@ -247,7 +259,7 @@ func queueProviderMutation(host providerTransactionHost, ctx context.Context,
 	if err := intrinsic.ProviderTransactionMutation(host, statement); err != nil {
 		return false, err
 	}
-	cfg, err := session.Configuration(ctx, handle)
+	cfg, err := session.Configuration(omnisdk.ClientFromContext(ctx), handle)
 	if err != nil {
 		return false, err
 	}
@@ -263,7 +275,7 @@ func queueProviderMutation(host providerTransactionHost, ctx context.Context,
 	if err != nil {
 		return false, err
 	}
-	if err = session.Queue(ctx, handle, payload); err != nil {
+	if err = session.Queue(omnisdk.ClientFromContext(ctx), handle, payload); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -285,7 +297,7 @@ func mutationReturnsRows(statement sqlparser.Statement) bool {
 func drainProviderStatements(host providerTransactionHost, ctx context.Context,
 	session *omnisdk.TransactionSession, handle omnisdk.TransactionHandle, output *[]internaldto.ExecutorOutput,
 ) error {
-	return session.Drain(ctx, handle, func(runCtx context.Context, payload json.RawMessage) error {
+	return session.Drain(omnisdk.ClientFromContext(ctx), handle, func(runCtx context.Context, payload json.RawMessage) error {
 		var queued queuedSQL
 		if err := json.Unmarshal(payload, &queued); err != nil {
 			return err

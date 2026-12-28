@@ -82,7 +82,7 @@ func getShellPRompt(authCtx *dto.AuthCtx, cd presentation.Driver) string {
 	return cd.Sprintf("stackql  >>")
 }
 
-func getIntroAuthMsg(authCtx *dto.AuthCtx, prov provider.IProvider) string {
+func getIntroAuthMsg(host handler.HandlerContext, authCtx *dto.AuthCtx, prov provider.IProvider) string {
 	if authCtx != nil {
 		if authCtx.Active {
 			switch authCtx.Type {
@@ -92,7 +92,12 @@ func getIntroAuthMsg(authCtx *dto.AuthCtx, prov provider.IProvider) string {
 				return fmt.Sprintf(saSuccessMsgTmpl, authCtx.GetCredentialsSourceDescriptorString(), authCtx.Type)
 			}
 		} else if prov != nil {
-			if err := prov.CheckCredentialFile(authCtx); authCtx.HasKey() && err != nil {
+			call, err := handler.BeginCall(host, host.GetExecutionContext())
+			if err != nil {
+				return ""
+			}
+			defer call.Close()
+			if err := prov.CheckCredentialFile(call, authCtx); authCtx.HasKey() && err != nil {
 				return fmt.Sprintf(saFileErrorMsgTmpl, authCtx.GetCredentialsSourceDescriptorString())
 			}
 		}
@@ -159,9 +164,7 @@ var shellCmd = &cobra.Command{
 						"Error setting up AUTH for provider '%s'",
 						handlerCtx.GetRuntimeContext().ProviderStr))
 			}
-			if pErr == nil {
-				prov.ShowAuth(authCtx) //nolint:errcheck // TODO: investigate
-			} else {
+			if pErr != nil {
 				fmt.Fprintln( //nolint:gosimple // legacy
 					outErrFile,
 					fmt.Sprintf(
@@ -203,7 +206,7 @@ var shellCmd = &cobra.Command{
 
 		fmt.Fprintln(
 			outErrFile,
-			getIntroAuthMsg(authCtx, prov),
+			getIntroAuthMsg(handlerCtx, authCtx, prov),
 		)
 
 		for {

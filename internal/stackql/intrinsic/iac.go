@@ -95,7 +95,7 @@ func convergeFunc(
 			return internaldto.NewErroneousExecutorOutput(argsErr)
 		}
 		args.Inputs, args.Environment, args.IACPrune = inputs, environment, prune
-		plan, planErr := omnisdk.Prepare(registryRoot(ctx), omnisdk.DesiredState(resources), ledger, args)
+		plan, planErr := omnisdk.Prepare(clientCall(ctx), registryRoot(ctx), omnisdk.DesiredState(resources), ledger, args)
 		if planErr != nil {
 			return internaldto.NewErroneousExecutorOutput(planErr)
 		}
@@ -130,7 +130,7 @@ func destroyFunc(
 		if argsErr != nil {
 			return internaldto.NewErroneousExecutorOutput(argsErr)
 		}
-		plan, planErr := omnisdk.Prepare(registryRoot(ctx), omnisdk.Destroy(keys...), ledger, args)
+		plan, planErr := omnisdk.Prepare(clientCall(ctx), registryRoot(ctx), omnisdk.Destroy(keys...), ledger, args)
 		if planErr != nil {
 			return internaldto.NewErroneousExecutorOutput(planErr)
 		}

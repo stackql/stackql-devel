@@ -2,6 +2,7 @@ package primitivebuilder
 
 import (
 	"fmt"
+	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,7 +234,7 @@ func NewShowInstructionExecutor(
 		if err != nil {
 			return internaldto.NewErroneousExecutorOutput(err)
 		}
-		metadata, err := prov.ShowAuth(authCtx)
+		metadata, err := prov.ShowAuth(omnisdk.ClientFromContext(handlerCtx.GetExecutionContext()), authCtx)
 		if err != nil {
 			return internaldto.NewErroneousExecutorOutput(err)
 		}

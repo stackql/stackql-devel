@@ -54,6 +54,8 @@ type HandlerContext interface { //nolint:revive // don't mind stuttering this on
 	NewClientContext() HandlerContext
 	GetExecutionContext() context.Context
 	SetExecutionContext(context.Context)
+	ClientFactory() omnisdk.ClientContextFactory
+	SetClientFactory(omnisdk.ClientContextFactory)
 	GetAccessManager() accessmanagement.Manager
 	GetCaller() authorization.Session
 	SetCaller(authorization.Session)
@@ -136,6 +138,7 @@ type HandlerContext interface { //nolint:revive // don't mind stuttering this on
 
 type standardHandlerContext struct {
 	executionContext context.Context
+	clientFactory    omnisdk.ClientContextFactory
 	accessManager    accessmanagement.Manager
 	caller           authorization.Session
 	// mutex to protect auth context map
@@ -688,8 +691,8 @@ func (hc *standardHandlerContext) Clone() HandlerContext {
 		)
 	}
 	rv := standardHandlerContext{
-		providerSession:  hc.providerSession,
-		executionContext: hc.executionContext, accessManager: hc.accessManager, caller: hc.caller,
+		providerSession: hc.providerSession,
+		clientFactory:   hc.clientFactory, executionContext: hc.executionContext, accessManager: hc.accessManager, caller: hc.caller,
 		authMapMutex:         hc.authMapMutex,
 		sessionCtxMutex:      hc.sessionCtxMutex,
 		providersMapMutex:    hc.providersMapMutex,
@@ -766,7 +769,7 @@ func NewHandlerCtx(
 			return nil, fileErr
 		}
 	}
-	rv := standardHandlerContext{
+	rv := standardHandlerContext{clientFactory: omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true, Limits: omnisdk.ClientLimits{Host: 32, Queue: 4096}}),
 		authMapMutex:        &sync.Mutex{},
 		sessionCtxMutex:     &sync.Mutex{},
 		providersMapMutex:   &sync.Mutex{},
@@ -830,3 +833,12 @@ func (hc *standardHandlerContext) GetAccessManager() accessmanagement.Manager {
 }
 func (hc *standardHandlerContext) GetCaller() authorization.Session       { return hc.caller }
 func (hc *standardHandlerContext) SetCaller(caller authorization.Session) { hc.caller = caller }
+
+func (hc *standardHandlerContext) ClientFactory() omnisdk.ClientContextFactory {
+	return hc.clientFactory
+}
+
+// SetClientFactory installs host policy before accepting requests.
+func (hc *standardHandlerContext) SetClientFactory(f omnisdk.ClientContextFactory) {
+	hc.clientFactory = f
+}

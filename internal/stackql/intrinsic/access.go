@@ -89,3 +89,7 @@ func identitySelect(ctx queryContext, node *sqlparser.Select) (func() internaldt
 		return prepare(ctx, columns, map[string]map[string]interface{}{"0": row}, util.DefaultRowSort)
 	}, true
 }
+
+func clientCall(ctx queryContext) omnisdk.ClientContext {
+	return omnisdk.ClientFromContext(executionContext(ctx))
+}

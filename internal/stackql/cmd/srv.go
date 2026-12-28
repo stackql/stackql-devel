@@ -53,7 +53,12 @@ var srvCmd = &cobra.Command{
 		handlerCtx, err := entryutil.BuildHandlerContext(runtimeCtx, nil, queryCache, inputBundle, false)
 		iqlerror.PrintErrorAndExitOneIfError(err)
 		sbe := driver.NewStackQLDriverFactory(handlerCtx, runtimeCtx.PGSrvIsDebugNoticesEnabled)
-		server, err := psqlwire.MakeWireServer(sbe, runtimeCtx)
+		var server psqlwire.IWireServer
+		if manager := handlerCtx.GetAccessManager(); manager != nil {
+			server, err = psqlwire.NewAuthenticatedServer(sbe, runtimeCtx, manager)
+		} else {
+			server, err = psqlwire.MakeWireServer(sbe, runtimeCtx)
+		}
 		iqlerror.PrintErrorAndExitOneIfError(err)
 		if mcpServerType != "" {
 			go runMCPServer(handlerCtx.Clone(), mcpCfg)

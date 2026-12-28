@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/stackql/stackql/internal/stackql/accessmanagement"
 
 	"github.com/sirupsen/logrus"
 	"github.com/stackql/stackql/internal/stackql/logging"
@@ -22,17 +23,28 @@ type IWireServer interface {
 }
 
 type SimpleWireServer struct {
-	logger *logrus.Logger
-	server *wire.Server
-	rtCtx  dto.RuntimeCtx
-	tlsCfg dto.PgTLSCfg
+	authority accessmanagement.Manager
+	logger    *logrus.Logger
+	server    *wire.Server
+	rtCtx     dto.RuntimeCtx
+	tlsCfg    dto.PgTLSCfg
 }
 
 //nolint:gocognit,nestif,nolintlint
 func MakeWireServer(sbe sqlbackend.SQLBackendFactory, cfg dto.RuntimeCtx) (IWireServer, error) {
-	if cfg.AccessConfigFile != "" {
-		return nil, fmt.Errorf("caller access: PostgreSQL wire transport cannot yet supply verified caller evidence; " +
-			"use local CLI or HTTPS MCP")
+	return newWireServer(sbe, cfg, nil)
+}
+func NewAuthenticatedServer(sbe sqlbackend.SQLBackendFactory, cfg dto.RuntimeCtx, manager accessmanagement.Manager) (IWireServer, error) {
+	if manager == nil {
+		return nil, fmt.Errorf("PostgreSQL requires a caller verifier")
+	}
+	return newWireServer(sbe, cfg, manager)
+}
+func newWireServer(sbe sqlbackend.SQLBackendFactory, cfg dto.RuntimeCtx, authority accessmanagement.Manager) (IWireServer, error) {
+	if cfg.AccessConfigFile != "" || authority != nil {
+		if authority == nil || sbe == nil || cfg.PGSrvRawTLSCfg == "" || authority.Mode() != "mtls" && authority.Mode() != "postgres_scram" {
+			return nil, fmt.Errorf("protected PostgreSQL requires TLS and mtls or postgres_scram authentication")
+		}
 	}
 	logger := logging.GetLogger()
 
@@ -70,11 +82,11 @@ func MakeWireServer(sbe sqlbackend.SQLBackendFactory, cfg dto.RuntimeCtx) (IWire
 				var b []byte
 				b, err = base64.StdEncoding.DecodeString(pemStr)
 				if err != nil {
-					return nil, fmt.Errorf("failed to decode Client CA PEM: %w, with string '%s'", err, pemStr)
+					return nil, fmt.Errorf("failed to decode Client CA PEM: %w", err)
 				}
 				ok := cp.AppendCertsFromPEM(b)
 				if !ok {
-					logger.Error("failed loading Client CA")
+					return nil, fmt.Errorf("failed loading client CA")
 				}
 			}
 			server.ClientCAs = cp
@@ -94,7 +106,7 @@ func MakeWireServer(sbe sqlbackend.SQLBackendFactory, cfg dto.RuntimeCtx) (IWire
 			return nil, err
 		}
 	}
-	return &SimpleWireServer{
+	return &SimpleWireServer{authority: authority,
 		logger: logger,
 		rtCtx:  cfg,
 		server: server,
@@ -108,5 +120,8 @@ func (sws *SimpleWireServer) Serve() error {
 			sws.rtCtx.PGSrvAddress,
 			sws.rtCtx.PGSrvPort),
 	)
+	if sws.authority != nil {
+		return sws.serveProtected(fmt.Sprintf("%s:%d", sws.rtCtx.PGSrvAddress, sws.rtCtx.PGSrvPort))
+	}
 	return sws.server.ListenAndServe(fmt.Sprintf("%s:%d", sws.rtCtx.PGSrvAddress, sws.rtCtx.PGSrvPort))
 }

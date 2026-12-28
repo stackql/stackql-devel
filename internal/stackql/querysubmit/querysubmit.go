@@ -39,6 +39,7 @@ type basicQuerySubmitter struct {
 	queryPlan  plan.Plan
 	handlerCtx handler.HandlerContext
 	cancel     func()
+	ownsCall   bool
 }
 
 func (qs *basicQuerySubmitter) GetRedoLog() (binlog.LogEntry, bool) {
@@ -91,6 +92,22 @@ func (qs *basicQuerySubmitter) PrepareQuery(handlerCtx handler.HandlerContext) e
 			return err
 		}
 	}
+	call, err := handler.BeginCall(handlerCtx, handlerCtx.GetExecutionContext())
+	if err != nil {
+		if qs.cancel != nil {
+			qs.cancel()
+		}
+		return err
+	}
+	qs.ownsCall = true
+	release := qs.cancel
+	qs.cancel = func() {
+		_ = call.Close()
+		if release != nil {
+			release()
+		}
+	}
+	handlerCtx.SetExecutionContext(call)
 	qs.handlerCtx = handlerCtx
 	logging.GetLogger().Debugln("PrepareQuery() invoked...")
 	pb := planbuilder.NewPlanBuilder()
@@ -120,7 +137,7 @@ func (qs *basicQuerySubmitter) SubmitQuery() internaldto.ExecutorOutput {
 		}
 		return internaldto.NewErroneousExecutorOutput(err)
 	}
-	if qs.cancel != nil && qs.queryPlan.IsReadOnly() {
+	if qs.cancel != nil && (qs.ownsCall || qs.queryPlan.IsReadOnly()) {
 		if stream := result.GetSQLResult(); stream != nil {
 			bounded := &callerStream{ISQLResultStream: stream, cancel: qs.cancel}
 			result.SetSQLResultFn(func() sqldata.ISQLResultStream { return bounded })
@@ -145,4 +162,8 @@ func (s *callerStream) Read() (sqldata.ISQLResult, error) {
 	}
 	return row, err
 }
-func (s *callerStream) Close() error { s.once.Do(s.cancel); return s.ISQLResultStream.Close() }
+func (s *callerStream) Close() error {
+	err := s.ISQLResultStream.Close()
+	s.once.Do(s.cancel)
+	return err
+}
