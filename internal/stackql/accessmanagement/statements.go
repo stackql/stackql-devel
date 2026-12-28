@@ -3,7 +3,6 @@ package accessmanagement
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/stackql-labs/omnisdk/public/authorization"
@@ -31,15 +30,13 @@ func CheckStatement(ctx context.Context, caller authorization.Session, statement
 			read = true
 		}
 	}
-	if !read || !slices.Contains(caller.Principal().Groups(), "readers") {
-		action := strings.ToLower(fmt.Sprintf("%T", statement))
-		action = strings.TrimPrefix(action, "*sqlparser.")
-		if read {
-			action = "read"
-		}
-		if err := authorization.Check(ctx, "host/sql/"+action, "execute"); err != nil {
-			return err
-		}
+	action := strings.TrimPrefix(strings.ToLower(fmt.Sprintf("%T", statement)), "*sqlparser.")
+	if read {
+		action = "read"
+	}
+	ctx = caller.Context(ctx)
+	if err := authorization.Check(ctx, "host/sql/"+action, "execute"); err != nil {
+		return err
 	}
 	return CheckNodes(ctx, statement)
 }

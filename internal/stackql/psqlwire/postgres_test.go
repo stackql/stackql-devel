@@ -20,6 +20,7 @@ import (
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"github.com/stackql-labs/omnisdk/public/authorization"
+	"github.com/stackql-labs/omnisdk/public/iam"
 	"github.com/stackql/psql-wire/pkg/sqlbackend"
 	"github.com/stackql/psql-wire/pkg/sqldata"
 	"github.com/stackql/stackql/internal/stackql/accessmanagement"
@@ -53,7 +54,7 @@ func (p *loginProbe) HandleSimpleQuery(ctx context.Context, _ string) (sqldata.I
 	}
 	defer cancel()
 	c, err := p.factory.NewCall(auth, omnisdk.CallBinding{
-		Subject: caller.Principal().ID(), Issuer: accessmanagement.Issuer(auth),
+		Subject: caller.Principal().ID(), Issuer: p.authority.Issuer(),
 		Tenant: "example", Method: p.authority.Mode(), Caller: caller})
 	if err != nil {
 		return nil, err
@@ -125,9 +126,9 @@ func loginCertificate(t *testing.T, file func(string, []byte) string) (string, s
 
 func loginConfig(t *testing.T, mode, certPEM, password string) []byte {
 	t.Helper()
-	cfg := accessmanagement.Config{Type: mode, Issuer: "example",
+	cfg := accessmanagement.Config{Config: iam.Config{Type: mode, Issuer: "example",
 		Rules: []authorization.Rule{{
-			Subject: "user:alice", Resource: "host/sql/read", Action: "execute"}}}
+			Subject: "user:alice", Resource: "host/sql/read", Action: "execute"}}}}
 
 	if mode == "mtls" {
 		cfg.ClientCAPEM = certPEM

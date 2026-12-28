@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgproto3"
 	wire "github.com/stackql/psql-wire"
+	"github.com/stackql/psql-wire/pkg/pglogin"
 	"github.com/stackql/psql-wire/pkg/sqlbackend"
 	"github.com/stackql/stackql/internal/stackql/accessmanagement"
 )
@@ -92,14 +92,6 @@ func (s *SimpleWireServer) authenticate(raw net.Conn) func() {
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	// Protected endpoints never accept an unencrypted StartupMessage.
-	var ssl [8]byte
-	if _, err := io.ReadFull(raw, ssl[:]); err != nil || ssl != [8]byte{0, 0, 0, 8, 4, 210, 22, 47} {
-		return nil
-	}
-	if _, err := raw.Write([]byte("S")); err != nil {
-		return nil
-	}
 	conf := s.authority.TLSConfig()
 	if conf == nil {
 		conf = &tls.Config{MinVersion: tls.VersionTLS12}
@@ -111,26 +103,13 @@ func (s *SimpleWireServer) authenticate(raw net.Conn) func() {
 		conf.ClientCAs = s.server.ClientCAs
 		conf.ClientAuth = tls.RequireAndVerifyClientCert
 	}
-	conn := tls.Server(raw, conf)
-	if conn.HandshakeContext(ctx) != nil {
-		return nil
-	}
-	pg := pgproto3.NewBackend(conn, conn)
-	const maxBodyBytes = 64 << 10
-	pg.SetMaxBodyLen(maxBodyBytes)
-	msg, err := pg.ReceiveStartupMessage()
-	startup, ok := msg.(*pgproto3.StartupMessage)
-	if err != nil || !ok || startup.ProtocolVersion != 196608 {
-		return nil
-	}
-	packet, err := startup.Encode(nil)
+	conn, packet, login, err := pglogin.StartTLS(ctx, raw, conf)
 	if err != nil {
 		return nil
 	}
-	bind, err := accessmanagement.PostgresBinding(ctx, s.authority, pg, conn.ConnectionState(), startup.Parameters["user"])
+	bind, err := accessmanagement.PostgresBinding(ctx, s.authority, login)
 	if err != nil {
-		pg.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28P01", Message: "authentication failed"})
-		_ = pg.Flush()
+		login.Reject()
 		return nil
 	}
 	backend, err := s.server.CreateSQLBackend()

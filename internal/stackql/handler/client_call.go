@@ -27,7 +27,7 @@ func BeginCall(h HandlerContext, parent context.Context) (omnisdk.ClientContext,
 		if tenant == "" {
 			tenant = p.ID()
 		}
-		b = omnisdk.CallBinding{Issuer: accessmanagement.Issuer(parent), Subject: p.ID(), Tenant: tenant,
+		b = omnisdk.CallBinding{Issuer: manager.Issuer(), Subject: p.ID(), Tenant: tenant,
 			Method: manager.Mode(), Caller: caller}
 	case accessmanagement.Remote(parent):
 		// The unauthenticated wire endpoint has no individual caller attribution.

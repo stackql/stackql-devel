@@ -110,6 +110,7 @@ class AccessManagementKeywords:
             key = ed25519.Ed25519PrivateKey.generate()
             public = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
             config = {"issuer": "access-test", "audience": "stackql", "keys": [{"kid": "local", "algorithm": "EdDSA", "public_key_pem": public}], "rules": [
+                {"subject": "group:readers", "resource": "host/sql/read", "action": "execute"},
                 {"subject": "group:readers", "resource": "operation/accessdemo/list/listItems", "action": "execute"},
                 {"subject": "group:readers", "resource": "credential/accessdemo", "action": "use"},
                 {"subject": "group:operators", "resource": "**", "action": "*"},
