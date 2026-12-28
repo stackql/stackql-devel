@@ -13,6 +13,17 @@ import (
 	"time"
 )
 
+func TestQueueURI(t *testing.T) {
+	for path, want := range map[string]string{
+		"C:/Users/test/audit log#1.db": "file:///C:/Users/test/audit%20log%231.db",
+		"/var/lib/audit%log.db":        "file:///var/lib/audit%25log.db",
+	} {
+		if got := queueURI(path); got != want {
+			t.Errorf("queueURI(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestDurableAudit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queue.db")
 	bodies := make(chan string, 8)

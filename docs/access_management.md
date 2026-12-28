@@ -96,7 +96,7 @@ on query execution while enforcement is disabled. This option does not enable to
 ## Principal directory
 
 For a mounted policy, an optional inline directory contains lists of groups and principals.
-The [server deployment](../packaging/server/operations.md) shows an example. Without this field,
+The [server deployment](packaging/reference-implementations.md#enterprise-server) shows an example. Without this field,
 the configured SQLite or PostgreSQL backend stores the following tables.
 
 - `stackql_access_principals`: ID and JSON object of string attributes.

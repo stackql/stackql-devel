@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -58,6 +59,16 @@ func ownOutbox(path, base string, standby bool) (*outbox, error) {
 	}
 }
 
+// SQLite expects the drive letter in the path of file:///C:/..., never in the authority.
+func queueURI(path string) string {
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	return u.String()
+}
+
 func openOutbox(path, base string) (*outbox, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("audit queue requires an absolute path")
@@ -69,9 +80,8 @@ func openOutbox(path, base string) (*outbox, error) {
 	if err = file.Close(); err != nil {
 		return nil, err
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	db, err := sql.Open("sqlite",
-		u.String()+"?_pragma=locking_mode(exclusive)&_pragma=synchronous(FULL)&_pragma=journal_mode(DELETE)")
+		queueURI(path)+"?_pragma=locking_mode(exclusive)&_pragma=synchronous(FULL)&_pragma=journal_mode(DELETE)")
 	if err != nil {
 		return nil, err
 	}

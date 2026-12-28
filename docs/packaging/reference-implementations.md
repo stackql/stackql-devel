@@ -1,6 +1,6 @@
-# Running stackql
+# stackql reference implementations
 
-## Local development
+## Local developer
 
 Run `stackql exec 'SELECT whoami(), groups()' --local-reader` or
 `stackql mcp --local-reader`. The latter uses stdio and exposes only the select tool.
@@ -9,10 +9,10 @@ The OS principal is `os-<effective UID or SID>`. The private file
 is initially granted. The flag refuses conflicting caller settings and network transports.
 Keep the application root private. Invalid local policy blocks new statements.
 
-## Server
+## Enterprise server
 
-Build the existing [non-root image](../mcpb/oci/Dockerfile) with the target Linux binary.
-Use the chart in this directory with a pinned image digest, a CSI storage class supporting
+Build the existing [non-root image](../../packaging/mcpb/oci/Dockerfile) with the target Linux binary.
+Use the [Helm chart](../../packaging/server/) with a pinned image digest, a CSI storage class supporting
 ReadWriteOncePod and a Secret holding `tls.crt`, `tls.key` and `access.json`. The certificate needs
 the service DNS name. Mount the entire Secret so policy rotation is visible.
 Use a fresh application volume or restore an offline backup. Never mount a developer home.
@@ -35,14 +35,14 @@ A minimal access.json takes this form.
 }
 ```
 
-Use `--governance.config` with the JSON representation of the governance map in values.yaml.
+Use `--governance.config` with the JSON representation of the governance map in [values.yaml](../../packaging/server/values.yaml).
 Host, tenant and principal limits apply independently to active statement execution, bind
 workers and HTTP attempts within one factory. Queue bounds pending reservations. Provider
 limits concurrent attempts per resolved quota domain. ProviderInterval spaces their starts.
 Requests and timeout apply per call. Bytes accounts for charged replay data and planning
 estimates. The pod memory limit also covers other allocations. Protect names additional fields
 for output masking. Avoid sending secrets as SQL text or relying on column names to sanitise
-arbitrary string values. Use the [permission guide](../../docs/access_management.md) for grants.
+arbitrary string values. Use the [permission guide](../access_management.md) for grants.
 
 ## Durable statement audit
 
@@ -92,9 +92,9 @@ pending audit delivery and transaction recovery. Use a full offline upgrade for 
 state formats. Test loss of an entire node and a partition with the actual storage system
 before relying on automatic failover.
 
-## Hardened profile
+## Hardened enterprise server
 
-Layer hardened.yaml over values.yaml in a dedicated namespace enforcing Restricted Pod Security.
+Layer [hardened.yaml](../../packaging/server/hardened.yaml) over [values.yaml](../../packaging/server/values.yaml) in a dedicated namespace enforcing Restricted Pod Security.
 Set clientNamespace and label allowed clients `stackql-client=true`. Set collectorNamespace and
 label the collector `stackql-collector=true`. Use HTTPS on port 4318. Set secretProviderClass to
 the managed CSI provider exposing the same three files to UID 10001. Require provider-managed
