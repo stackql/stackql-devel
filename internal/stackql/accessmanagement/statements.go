@@ -19,23 +19,8 @@ func CheckStatement(ctx context.Context, caller authorization.Session, statement
 		return fmt.Errorf("%w: provider AUTH administration is not integrated with caller protection",
 			authorization.ErrDenied)
 	}
-	read := false
-	switch statement.(type) {
-	case *sqlparser.Select, *sqlparser.Union, *sqlparser.ParenSelect, *sqlparser.DescribeTable, *sqlparser.DescribeMethod:
-		read = true
-	}
-	if show, ok := statement.(*sqlparser.Show); ok {
-		switch strings.ToUpper(show.Type) {
-		case "PROVIDERS", "SERVICES", "RESOURCES", "METHODS":
-			read = true
-		}
-	}
-	action := strings.TrimPrefix(strings.ToLower(fmt.Sprintf("%T", statement)), "*sqlparser.")
-	if read {
-		action = "read"
-	}
 	ctx = caller.Context(ctx)
-	if err := authorization.Check(ctx, "host/sql/"+action, "execute"); err != nil {
+	if err := authorization.Check(ctx, StatementResource(statement), "execute"); err != nil {
 		return err
 	}
 	return CheckNodes(ctx, statement)
@@ -95,4 +80,23 @@ func checkFunction(ctx context.Context, n *sqlparser.FuncExpr) error {
 		return authorization.Check(ctx, "host/function/"+name, "execute")
 	}
 	return nil
+}
+
+func StatementResource(statement sqlparser.Statement) string {
+	read := false
+	switch statement.(type) {
+	case *sqlparser.Select, *sqlparser.Union, *sqlparser.ParenSelect, *sqlparser.DescribeTable, *sqlparser.DescribeMethod:
+		read = true
+	}
+	if show, ok := statement.(*sqlparser.Show); ok {
+		switch strings.ToUpper(show.Type) {
+		case "PROVIDERS", "SERVICES", "RESOURCES", "METHODS":
+			read = true
+		}
+	}
+	action := strings.TrimPrefix(strings.ToLower(fmt.Sprintf("%T", statement)), "*sqlparser.")
+	if read {
+		action = "read"
+	}
+	return "host/sql/" + action
 }

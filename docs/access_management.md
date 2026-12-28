@@ -78,7 +78,12 @@ Use the real compiled method and operation identifiers from trusted provider doc
 wildcard can grant mutation methods as well as reads. Keys are bound to their configured algorithms;
 unknown key IDs, invalid signatures, missing/expired expiry and invalid temporal/issuer/audience
 claims fail closed. Token-supplied URLs and groups are not used for trust or directory membership.
-Configuration is loaded at startup; rotate policy or keys through a controlled restart.
+Install a complete configuration by atomic file replacement. At login and on each new statement,
+stackql rereads the file and activates a changed snapshot only after validation. A missing or invalid
+server update leaves the last valid policy in force. Restore a valid file to revoke access.
+Changing SCRAM verifiers invalidates all existing password bindings on their next statement.
+Restart for changes to the authentication mode, issuer, certificate mapping, trust roots, directory
+source, server TLS keys or resource limits. Active statements retain their initial permission snapshot.
 Queries have no authentication-derived execution deadline by default. Credentials are verified and
 directory membership is refreshed for each new statement; expired credentials cannot dispatch new
 work, but expiry does not interrupt an already authorized query. Explicit caller timeouts and
@@ -90,7 +95,9 @@ on query execution while enforcement is disabled. This option does not enable to
 
 ## Principal directory
 
-The configured SQLite or PostgreSQL backend stores:
+For a mounted policy, an optional inline directory contains lists of groups and principals.
+The [server deployment](../packaging/server/operations.md) shows an example. Without this field,
+the configured SQLite or PostgreSQL backend stores the following tables.
 
 - `stackql_access_principals`: ID and JSON object of string attributes.
 - `stackql_access_identities`: verified `(issuer, subject)` to principal ID.

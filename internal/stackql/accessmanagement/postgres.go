@@ -46,6 +46,9 @@ func (v *postgresVerifier) Authenticate(ctx context.Context, _ authentication.Ev
 func PostgresBinding(
 	ctx context.Context, authority Manager, login pglogin.Login,
 ) (func(context.Context) context.Context, error) {
+	if policy, ok := authority.(*livePolicy); ok {
+		authority = policy.snapshot()
+	}
 	m, ok := authority.(*manager)
 	if !ok || login == nil {
 		return nil, errLoginFailure

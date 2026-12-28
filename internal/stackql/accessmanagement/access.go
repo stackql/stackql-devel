@@ -19,6 +19,7 @@ import (
 
 type Config struct {
 	iam.Config
+	Directory     *principal.Config `json:"directory"`
 	PostgresUsers map[string]string `json:"postgres_users"`
 }
 
@@ -51,26 +52,11 @@ func NewManager(raw string, engine sqlengine.SQLEngine) (Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, errors.New("cannot read caller access configuration")
-	}
-	var cfg Config
-	if err = decodeStrict(data, &cfg); err != nil {
-		return nil, err
-	}
-
 	directory, err := NewDirectory(engine)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Type == postgresMode {
-		return newPostgresManager(cfg, directory)
-	}
-	if len(cfg.PostgresUsers) != 0 {
-		return nil, errLoginFailure
-	}
-	return newManager(cfg.Config, directory)
+	return loadPolicy(path, directory, false)
 }
 
 func configurationPath(raw string) (string, error) {

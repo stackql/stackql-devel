@@ -1,0 +1,114 @@
+{{- $v := .Values -}}
+{{- if not (regexMatch "^[^ @]+@sha256:[0-9a-f]{64}$" $v.image) }}{{ fail "image must be pinned by digest" }}{{ end }}
+{{- if not $v.storageClass }}{{ fail "choose a persistent storage class" }}{{ end }}
+{{- if $v.hardened }}
+{{- if or (not $v.secretProviderClass) (not $v.clientNamespace) (not $v.collectorNamespace) (not (hasPrefix "https://" $v.collector)) }}{{ fail "hardened requires CSI secrets, client and collector namespaces and an HTTPS collector" }}{{ end }}
+{{- else if not $v.secretName }}{{ fail "supply secretName" }}{{ end }}
+{{- $id := .Release.Name }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $id }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ $id }}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+    - {name: mcp, port: 8443, targetPort: mcp}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $id }}
+spec:
+  serviceName: {{ $id }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $id }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $id }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: stackql
+          image: {{ $v.image | quote }}
+          workingDir: /state
+          command: ["/usr/local/bin/stackql"]
+          args:
+            - srv
+            - --require-mtls
+            - --approot=/state
+            - --access.config=/credentials/access.json
+            - --pgsrv.address=0.0.0.0
+            - --pgsrv.port=5432
+            - '--pgsrv.tls={"certFilePath":"/credentials/tls.crt","keyFilePath":"/credentials/tls.key"}'
+            - --mcp.server.type=http
+            - '--mcp.config={"server":{"mode":"read_only","transport":"http","address":"0.0.0.0:8443","audit":{"sink":"file","file":{"path":"/state/audit/mcp.log","max_size_mb":50,"max_backups":5}},"tls_cert_file":"/credentials/tls.crt","tls_key_file":"/credentials/tls.key"},"enabled_tools":["run_select_query"]}'
+            - {{ printf "--governance.config=%s" (toJson $v.governance) | quote }}
+            {{- if $v.collector }}
+            - {{ printf "--otel.config=%s" (toJson (dict "statement_collector" $v.collector)) | quote }}
+            {{- end }}
+          env:
+            - {name: HOME, value: /state}
+            - {name: GOMEMLIMIT, value: 512MiB}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          ports:
+            - {name: postgres, containerPort: 5432}
+            - {name: mcp, containerPort: 8443}
+          startupProbe:
+            tcpSocket: {port: postgres}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket: {port: mcp}
+          livenessProbe:
+            tcpSocket: {port: postgres}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
+            - {name: credentials, mountPath: /credentials, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 128Mi}
+        - name: credentials
+          {{- if $v.hardened }}
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $v.secretProviderClass | quote }}
+          {{- else }}
+          secret:
+            secretName: {{ $v.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - {key: access.json, path: access.json}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
+          {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: state
+      spec:
+        accessModes: [ReadWriteOncePod]
+        storageClassName: {{ $v.storageClass | quote }}
+        resources:
+          requests:
+            storage: {{ $v.capacity | quote }}

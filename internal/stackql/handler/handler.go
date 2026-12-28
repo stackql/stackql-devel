@@ -11,10 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stackql-labs/omnisdk/public/authorization"
-	"github.com/stackql/stackql/internal/stackql/accessmanagement"
+	"gopkg.in/yaml.v2"
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
+	"github.com/stackql-labs/omnisdk/public/authorization"
+	lrucache "github.com/stackql/stackql-parser/go/cache"
+	"github.com/stackql/stackql-parser/go/vt/sqlparser"
+	"github.com/stackql/stackql/internal/stackql/accessmanagement"
 	"github.com/stackql/stackql/internal/stackql/bundle"
 	"github.com/stackql/stackql/internal/stackql/constants"
 	"github.com/stackql/stackql/internal/stackql/datasource/sql_datasource"
@@ -36,10 +39,6 @@ import (
 	"github.com/stackql/stackql/internal/stackql/typing"
 	"github.com/stackql/stackql/internal/stackql/writer"
 	"github.com/stackql/stackql/pkg/txncounter"
-
-	lrucache "github.com/stackql/stackql-parser/go/cache"
-	"github.com/stackql/stackql-parser/go/vt/sqlparser"
-	"gopkg.in/yaml.v2"
 )
 
 // ErrSessionConfiguration identifies a rejected session mutation at CLI boundaries.
@@ -736,7 +735,16 @@ func NewHandlerCtx(
 	inputBundle bundle.Bundle,
 	stackqlSemver string,
 ) (HandlerContext, error) {
-	accessManager, err := accessmanagement.NewManager(runtimeCtx.AccessConfigFile, inputBundle.GetSQLEngine())
+	options, err := clientOptions(runtimeCtx.Governance, runtimeCtx.ApplicationFilesRootPath)
+	if err != nil {
+		return nil, err
+	}
+	var accessManager accessmanagement.Manager
+	if runtimeCtx.LocalReader {
+		accessManager, err = accessmanagement.NewLocalReader(runtimeCtx.AccessConfigFile)
+	} else {
+		accessManager, err = accessmanagement.NewManager(runtimeCtx.AccessConfigFile, inputBundle.GetSQLEngine())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -770,12 +778,8 @@ func NewHandlerCtx(
 			return nil, fileErr
 		}
 	}
-	const hostLimit, queueLimit = 32, 4096
 	rv := standardHandlerContext{
-		clientFactory: omnisdk.NewClientContextFactory(omnisdk.ClientOptions{
-			TrustedLocal: true,
-			Limits:       omnisdk.ClientLimits{Host: hostLimit, Queue: queueLimit},
-		}),
+		clientFactory:       omnisdk.NewClientContextFactory(options),
 		authMapMutex:        &sync.Mutex{},
 		sessionCtxMutex:     &sync.Mutex{},
 		providersMapMutex:   &sync.Mutex{},

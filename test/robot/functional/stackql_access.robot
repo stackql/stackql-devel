@@ -148,6 +148,21 @@ Authentication Query Deadline Is Opt In
     [Documentation]    Enable deadline enforcement and require cancellation of a slow provider query at max_session_seconds.
     Verify Access Scenario    query_deadline_opt_in
 
+Sandbox Rejects Out Of Scope Access And Reclaims Expired Resources
+    [Documentation]    Use a native local operator to reclaim a dedicated mock resource after expiry and prove repeated cleanup is safe.
+    Skip If    $EXECUTION_PLATFORM == "docker"    Cleanup runs on the native host.
+    Verify Caller Access    ${STACKQL_EXE}    {}    native    sandbox    ${REPOSITORY_ROOT}
+
+PostgreSQL SCRAM Resolves Caller On Each Statement
+    [Documentation]    Run two reads on one psql connection and reject an invalid password and a forbidden delete.
+    Skip If    $EXECUTION_PLATFORM == "docker"    Requires a native server binary.
+    Verify Postgres Login    ${STACKQL_EXE}    postgres_scram
+
+PostgreSQL MTLS Resolves Caller On Each Statement
+    [Documentation]    Run two reads on one psql connection and reject an unknown client identity and a forbidden delete.
+    Skip If    $EXECUTION_PLATFORM == "docker"    Requires a native server binary.
+    Verify Postgres Login    ${STACKQL_EXE}    mtls
+
 *** Keywords ***
 Verify Access Scenario
     [Arguments]    ${scenario}

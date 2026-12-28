@@ -153,7 +153,15 @@ func iacLedgerConfig(
 	if rootErr != nil {
 		return nil, rootErr
 	}
-	state, stateErr := resolveStateDir(root, popPredicate(params, statePredicate))
+	stateName := popPredicate(params, statePredicate)
+	if host, ok := ctx.(interface{ GetCaller() authorization.Session }); ok && host.GetCaller() != nil {
+		attrs := host.GetCaller().Principal().Attributes()
+		if name, marked := attrs["sandbox"]; marked && (name == "" || name != attrs["tenant"] ||
+			name != stateName || name != collection) {
+			return nil, authorization.ErrDenied
+		}
+	}
+	state, stateErr := resolveStateDir(root, stateName)
 	if stateErr != nil {
 		return nil, fmt.Errorf("relation '%s': '%s' %w", relation, statePredicate, stateErr)
 	}
