@@ -692,7 +692,8 @@ func (hc *standardHandlerContext) Clone() HandlerContext {
 	}
 	rv := standardHandlerContext{
 		providerSession: hc.providerSession,
-		clientFactory:   hc.clientFactory, executionContext: hc.executionContext, accessManager: hc.accessManager, caller: hc.caller,
+		clientFactory:   hc.clientFactory, executionContext: hc.executionContext,
+		accessManager: hc.accessManager, caller: hc.caller,
 		authMapMutex:         hc.authMapMutex,
 		sessionCtxMutex:      hc.sessionCtxMutex,
 		providersMapMutex:    hc.providersMapMutex,
@@ -769,7 +770,12 @@ func NewHandlerCtx(
 			return nil, fileErr
 		}
 	}
-	rv := standardHandlerContext{clientFactory: omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true, Limits: omnisdk.ClientLimits{Host: 32, Queue: 4096}}),
+	const hostLimit, queueLimit = 32, 4096
+	rv := standardHandlerContext{
+		clientFactory: omnisdk.NewClientContextFactory(omnisdk.ClientOptions{
+			TrustedLocal: true,
+			Limits:       omnisdk.ClientLimits{Host: hostLimit, Queue: queueLimit},
+		}),
 		authMapMutex:        &sync.Mutex{},
 		sessionCtxMutex:     &sync.Mutex{},
 		providersMapMutex:   &sync.Mutex{},

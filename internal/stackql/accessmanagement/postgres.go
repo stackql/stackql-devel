@@ -16,7 +16,7 @@ import (
 
 const postgresMode = "postgres_scram"
 
-var loginFailure = errors.New("PostgreSQL authentication failed")
+var errLoginFailure = errors.New("PostgreSQL authentication failed")
 
 type postgresKey struct{}
 type postgresLogin struct {
@@ -29,40 +29,53 @@ type verifiers map[string]scram.StoredCredentials
 func postgresVerifiers(cfg Config) (verifiers, error) {
 	if cfg.Type != postgresMode {
 		if len(cfg.PostgresUsers) != 0 {
-			return nil, loginFailure
+			return nil, errLoginFailure
 		}
-		return nil, nil
+		return verifiers{}, nil
 	}
-	if cfg.Issuer == "" || len(cfg.PostgresUsers) == 0 || len(cfg.Keys) != 0 || len(cfg.Tokens) != 0 || cfg.Audience != "" || cfg.CertificateIdentity != "" || cfg.ClientCAPEM != "" {
-		return nil, loginFailure
+	if cfg.Issuer == "" || len(cfg.PostgresUsers) == 0 ||
+		len(cfg.Keys) != 0 || len(cfg.Tokens) != 0 || cfg.Audience != "" ||
+		cfg.CertificateIdentity != "" || cfg.ClientCAPEM != "" {
+		return nil, errLoginFailure
 	}
 	out := verifiers{}
 	for user, v := range cfg.PostgresUsers {
-		fields := strings.Split(v, "$")
-		if user == "" || len(fields) != 3 || fields[0] != "SCRAM-SHA-256" {
-			return nil, loginFailure
+		credential, err := parseVerifier(user, v)
+		if err != nil {
+			return nil, err
 		}
-		count, salt64, _ := strings.Cut(fields[1], ":")
-		stored64, server64, _ := strings.Cut(fields[2], ":")
-		countN, err := strconv.Atoi(count)
-		if err != nil || countN < 4096 || countN > 10000000 {
-			return nil, loginFailure
-		}
-		salt, err := base64.StdEncoding.DecodeString(salt64)
-		if err != nil || len(salt) < 16 {
-			return nil, loginFailure
-		}
-		stored, err := base64.StdEncoding.DecodeString(stored64)
-		if err != nil || len(stored) != 32 {
-			return nil, loginFailure
-		}
-		server, err := base64.StdEncoding.DecodeString(server64)
-		if err != nil || len(server) != 32 {
-			return nil, loginFailure
-		}
-		out[user] = scram.StoredCredentials{KeyFactors: scram.KeyFactors{Salt: string(salt), Iters: countN}, StoredKey: stored, ServerKey: server}
+		out[user] = credential
 	}
 	return out, nil
+}
+
+func parseVerifier(user, v string) (scram.StoredCredentials, error) {
+	fields := strings.Split(v, "$")
+	if user == "" || len(fields) != 3 || fields[0] != "SCRAM-SHA-256" {
+		return scram.StoredCredentials{}, errLoginFailure
+	}
+	count, salt64, _ := strings.Cut(fields[1], ":")
+	stored64, server64, _ := strings.Cut(fields[2], ":")
+	countN, err := strconv.Atoi(count)
+	if err != nil || countN < 4096 || countN > 10000000 {
+		return scram.StoredCredentials{}, errLoginFailure
+	}
+	salt, err := base64.StdEncoding.DecodeString(salt64)
+	if err != nil || len(salt) < 16 {
+		return scram.StoredCredentials{}, errLoginFailure
+	}
+	stored, err := base64.StdEncoding.DecodeString(stored64)
+	if err != nil || len(stored) != 32 {
+		return scram.StoredCredentials{}, errLoginFailure
+	}
+	server, err := base64.StdEncoding.DecodeString(server64)
+	if err != nil || len(server) != 32 {
+		return scram.StoredCredentials{}, errLoginFailure
+	}
+	return scram.StoredCredentials{
+		KeyFactors: scram.KeyFactors{Salt: string(salt), Iters: countN},
+		StoredKey:  stored, ServerKey: server,
+	}, nil
 }
 
 func (m *manager) verifyPassword(pg *pgproto3.Backend, user string) error {
@@ -70,39 +83,39 @@ func (m *manager) verifyPassword(pg *pgproto3.Backend, user string) error {
 	server, err := scram.SHA256.NewServer(func(name string) (scram.StoredCredentials, error) {
 		v, ok := m.users[user]
 		if !ok || name != "" && name != user {
-			return scram.StoredCredentials{}, loginFailure
+			return scram.StoredCredentials{}, errLoginFailure
 		}
 		return v, nil
 	})
 	if err != nil {
-		return loginFailure
+		return errLoginFailure
 	}
 	conversation := server.NewConversation()
 	pg.Send(&pgproto3.AuthenticationSASL{AuthMechanisms: []string{mechanism}})
 	if pg.Flush() != nil || pg.SetAuthType(pgproto3.AuthTypeSASL) != nil {
-		return loginFailure
+		return errLoginFailure
 	}
 	msg, err := pg.Receive()
 	initial, ok := msg.(*pgproto3.SASLInitialResponse)
 	if err != nil || !ok || initial.AuthMechanism != mechanism {
-		return loginFailure
+		return errLoginFailure
 	}
 	challenge, err := conversation.Step(string(initial.Data))
 	if err != nil || conversation.AuthzID() != "" {
-		return loginFailure
+		return errLoginFailure
 	}
 	pg.Send(&pgproto3.AuthenticationSASLContinue{Data: []byte(challenge)})
 	if pg.Flush() != nil || pg.SetAuthType(pgproto3.AuthTypeSASLContinue) != nil {
-		return loginFailure
+		return errLoginFailure
 	}
 	msg, err = pg.Receive()
 	answer, ok := msg.(*pgproto3.SASLResponse)
 	if err != nil || !ok {
-		return loginFailure
+		return errLoginFailure
 	}
 	final, err := conversation.Step(string(answer.Data))
 	if err != nil || !conversation.Valid() {
-		return loginFailure
+		return errLoginFailure
 	}
 	pg.Send(&pgproto3.AuthenticationSASLFinal{Data: []byte(final)})
 	return pg.Flush()
@@ -110,37 +123,38 @@ func (m *manager) verifyPassword(pg *pgproto3.Backend, user string) error {
 
 // PostgresBinding authenticates a TLS connection once. Each statement still
 // resolves its directory principal and permissions through Establish.
-func PostgresBinding(ctx context.Context, authority Manager, pg *pgproto3.Backend, state tls.ConnectionState, user string) (func(context.Context) context.Context, error) {
+func PostgresBinding(ctx context.Context, authority Manager, pg *pgproto3.Backend,
+	state tls.ConnectionState, user string) (func(context.Context) context.Context, error) {
 	m, ok := authority.(*manager)
 	if !ok || !state.HandshakeComplete || user == "" {
-		return nil, loginFailure
+		return nil, errLoginFailure
 	}
 	var bind func(context.Context) context.Context
 	switch m.mode {
 	case postgresMode:
 		if err := m.verifyPassword(pg, user); err != nil {
-			return nil, loginFailure
+			return nil, errLoginFailure
 		}
 		i, err := principal.NewIdentity(m.issuer, user)
 		if err != nil {
-			return nil, loginFailure
+			return nil, errLoginFailure
 		}
 		bind = func(ctx context.Context) context.Context {
 			return context.WithValue(WithEvidence(ctx, authentication.Evidence{}), postgresKey{}, postgresLogin{m, i})
 		}
 	case "mtls":
 		if len(state.VerifiedChains) == 0 {
-			return nil, loginFailure
+			return nil, errLoginFailure
 		}
 		bind = func(ctx context.Context) context.Context {
 			return WithEvidence(ctx, authentication.Evidence{TLS: &state})
 		}
 	default:
-		return nil, loginFailure
+		return nil, errLoginFailure
 	}
 	_, _, closeCall, err := m.Establish(bind(ctx))
 	if err != nil {
-		return nil, loginFailure
+		return nil, errLoginFailure
 	}
 	closeCall()
 	return bind, nil

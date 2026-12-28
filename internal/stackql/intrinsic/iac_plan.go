@@ -79,7 +79,8 @@ func iacPlanSelect(ctx queryContext, node *sqlparser.Select) func() internaldto.
 		}
 		args.IACPrune = prune
 		preview := iacPreviewPlan(func(execution context.Context) (omnisdk.ChangeSet, error) {
-			return omnisdk.Preview(omnisdk.ClientFromContext(execution), registryRoot(ctx), omnisdk.DesiredState(resources), wal, args)
+			return omnisdk.Preview(omnisdk.ClientFromContext(execution), registryRoot(ctx),
+				omnisdk.DesiredState(resources), wal, args)
 		})
 		return streamPlan(ctx, preview, planRelation, node.SelectExprs, iacPlanColumns()...)
 	}

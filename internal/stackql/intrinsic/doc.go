@@ -199,7 +199,8 @@ func describeDocument(
 		if rootErr != nil {
 			return internaldto.NewErroneousExecutorOutput(rootErr)
 		}
-		view, exists, viewErr := omnisdk.DocView(clientCall(ctx), root, providerBundle(ctx, bundle), service, resource, opts...)
+		view, exists, viewErr := omnisdk.DocView(clientCall(ctx), root,
+			providerBundle(ctx, bundle), service, resource, opts...)
 		if viewErr != nil {
 			return internaldto.NewErroneousExecutorOutput(viewErr)
 		}
@@ -209,7 +210,8 @@ func describeDocument(
 	}
 	var signature omnisdk.MethodSignature
 	if method != "" {
-		signature, err = omnisdk.DescribeMethod(clientCall(ctx), registryRoot(ctx), providerAddress(ctx, address), method, opts...)
+		signature, err = omnisdk.DescribeMethod(clientCall(ctx), registryRoot(ctx),
+			providerAddress(ctx, address), method, opts...)
 	} else {
 		var declared omnisdk.Table
 		declared, err = describeProviderTable(ctx, registryRoot(ctx), address, opts...)

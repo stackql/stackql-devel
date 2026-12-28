@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 
 	"github.com/stackql/stackql/internal/stackql/internal_data_transfer/internaldto"
 	"github.com/stackql/stackql/internal/stackql/intrinsic"
@@ -228,11 +229,11 @@ func TestDescribeExtendedWithoutRowSchema(t *testing.T) {
 }
 
 func (c *describeCtx) GetExecutionContext() context.Context {
-	call, err := testCallFactory.NewCall(context.Background(), omnisdk.CallBinding{Subject: "test", Tenant: "test", Issuer: "test", Method: "test"})
+	call, err := omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true}).NewCall(
+		context.Background(), omnisdk.CallBinding{
+			Subject: "test", Tenant: "test", Issuer: "test", Method: "test"})
 	if err != nil {
 		panic(err)
 	}
 	return call
 }
-
-var testCallFactory = omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true})

@@ -62,11 +62,12 @@ func (s *SimpleWireServer) serveProtected(address string) error {
 		return err
 	}
 	defer listener.Close()
-	handshakeSlots := make(chan struct{}, 64)
+	const maxHandshakes = 64
+	handshakeSlots := make(chan struct{}, maxHandshakes)
 	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			return err
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return acceptErr
 		}
 		select {
 		case handshakeSlots <- struct{}{}:
@@ -115,7 +116,8 @@ func (s *SimpleWireServer) authenticate(raw net.Conn) func() {
 		return nil
 	}
 	pg := pgproto3.NewBackend(conn, conn)
-	pg.SetMaxBodyLen(64 << 10)
+	const maxBodyBytes = 64 << 10
+	pg.SetMaxBodyLen(maxBodyBytes)
 	msg, err := pg.ReceiveStartupMessage()
 	startup, ok := msg.(*pgproto3.StartupMessage)
 	if err != nil || !ok || startup.ProtocolVersion != 196608 {
@@ -140,14 +142,16 @@ func (s *SimpleWireServer) authenticate(raw net.Conn) func() {
 		return nil
 	}
 	bound.BindPostgres(bind)
-	srv, err := wire.NewServer(wire.SQLBackendFactory(oneBackend{bound}), wire.IsCaptureDebug(s.rtCtx.PGSrvIsDebugNoticesEnabled))
+	srv, err := wire.NewServer(wire.SQLBackendFactory(oneBackend{bound}),
+		wire.IsCaptureDebug(s.rtCtx.PGSrvIsDebugNoticesEnabled))
 	if err != nil || conn.SetDeadline(time.Time{}) != nil {
 		return nil
 	}
-	listener := &oneListener{conn: &authenticatedConn{Conn: conn, startup: io.MultiReader(bytes.NewReader(packet), conn), closed: make(chan struct{})}}
+	listener := &oneListener{conn: &authenticatedConn{Conn: conn,
+		startup: io.MultiReader(bytes.NewReader(packet), conn), closed: make(chan struct{})}}
 	return func() {
 		defer srv.Close()
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, net.ErrClosed) {
+		if serveErr := srv.Serve(listener); serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 			s.logger.Warn("PostgreSQL connection ended")
 		}
 	}

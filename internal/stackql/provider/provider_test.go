@@ -2,8 +2,9 @@ package provider_test
 
 import (
 	"errors"
-	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"testing"
+
+	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 
 	"github.com/stackql/stackql/internal/stackql/constants"
 	"github.com/stackql/stackql/internal/stackql/provider"

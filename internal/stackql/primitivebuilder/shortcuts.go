@@ -2,10 +2,11 @@ package primitivebuilder
 
 import (
 	"fmt"
-	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 
 	"github.com/stackql/psql-wire/pkg/sqldata"
 	"github.com/stackql/stackql-parser/go/vt/sqlparser"

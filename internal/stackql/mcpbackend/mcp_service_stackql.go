@@ -716,12 +716,16 @@ func (b *stackqlMCPService) PullProvider(ctx context.Context, input dto.Registry
 func (b *stackqlMCPService) withContext(ctx context.Context) *stackqlMCPService {
 	cloned := *b
 	cloned.handlerCtx = b.handlerCtx.NewClientContext()
+	cloned.handlerCtx.SetExecutionContext(transportContext(ctx))
+	return &cloned
+}
+
+func transportContext(ctx context.Context) context.Context {
 	if mcp_server.IsHTTPCall(ctx) && !accessmanagement.Remote(ctx) {
 		ctx = accessmanagement.WithEvidence(ctx, authentication.Evidence{})
 		if info := auth.TokenInfoFromContext(ctx); info != nil && info.UserID != "" {
 			ctx = accessmanagement.WithOAuthSubject(ctx, info.UserID, info.Expiration)
 		}
 	}
-	cloned.handlerCtx.SetExecutionContext(ctx)
-	return &cloned
+	return ctx
 }

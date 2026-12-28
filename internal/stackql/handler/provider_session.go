@@ -205,7 +205,8 @@ func (hc *standardHandlerContext) setProviderSessionConfig(path string, rhs inte
 		if err != nil {
 			return true, err
 		}
-		client, err := omnisdk.NewClientSession(omnisdk.ClientFromContext(hc.GetExecutionContext()), state.sessionArgs(), store)
+		client, err := omnisdk.NewClientSession(omnisdk.ClientFromContext(hc.GetExecutionContext()),
+			state.sessionArgs(), store)
 		if err != nil {
 			return true, err
 		}

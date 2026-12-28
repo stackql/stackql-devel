@@ -297,15 +297,16 @@ func mutationReturnsRows(statement sqlparser.Statement) bool {
 func drainProviderStatements(host providerTransactionHost, ctx context.Context,
 	session *omnisdk.TransactionSession, handle omnisdk.TransactionHandle, output *[]internaldto.ExecutorOutput,
 ) error {
-	return session.Drain(omnisdk.ClientFromContext(ctx), handle, func(runCtx context.Context, payload json.RawMessage) error {
-		var queued queuedSQL
-		if err := json.Unmarshal(payload, &queued); err != nil {
-			return err
-		}
-		result := executeProviderSQL(host, runCtx, queued.SQL)
-		*output = append(*output, result)
-		return result.GetError()
-	})
+	return session.Drain(omnisdk.ClientFromContext(ctx), handle,
+		func(runCtx context.Context, payload json.RawMessage) error {
+			var queued queuedSQL
+			if err := json.Unmarshal(payload, &queued); err != nil {
+				return err
+			}
+			result := executeProviderSQL(host, runCtx, queued.SQL)
+			*output = append(*output, result)
+			return result.GetError()
+		})
 }
 
 func providerTransactionError(err error) []internaldto.ExecutorOutput {

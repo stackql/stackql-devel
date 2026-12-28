@@ -287,7 +287,7 @@ func (m *manager) Establish(ctx context.Context) (authorization.Session, context
 	if m.mode == postgresMode {
 		login, ok := ctx.Value(postgresKey{}).(postgresLogin)
 		if !ok || login.authority != m || login.identity == nil {
-			return nil, nil, nil, loginFailure
+			return nil, nil, nil, errLoginFailure
 		}
 		identity = login.identity
 	} else {

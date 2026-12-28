@@ -193,7 +193,8 @@ func (c *legacyNamespaceCache) metadata(canonical, method string) (string, []str
 	if err != nil {
 		return "", nil, err
 	}
-	signature, err := omnisdk.DescribeMethod(clientCall(c.host), registryRoot(c.host), UnstablePrefix+canonical, method, opts...)
+	signature, err := omnisdk.DescribeMethod(clientCall(c.host), registryRoot(c.host),
+		UnstablePrefix+canonical, method, opts...)
 	if err != nil {
 		return "", nil, err
 	}

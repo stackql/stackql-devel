@@ -83,28 +83,29 @@ func getShellPRompt(authCtx *dto.AuthCtx, cd presentation.Driver) string {
 }
 
 func getIntroAuthMsg(host handler.HandlerContext, authCtx *dto.AuthCtx, prov provider.IProvider) string {
-	if authCtx != nil {
-		if authCtx.Active {
-			switch authCtx.Type {
-			case dto.AuthInteractiveStr:
-				return fmt.Sprintf(interactiveSuccessMsgTmpl, authCtx.ID)
-			case dto.AuthServiceAccountStr, dto.AuthAPIKeyStr:
-				return fmt.Sprintf(saSuccessMsgTmpl, authCtx.GetCredentialsSourceDescriptorString(), authCtx.Type)
-			}
-		} else if prov != nil {
-			call, err := handler.BeginCall(host, host.GetExecutionContext())
-			if err != nil {
-				return ""
-			}
-			defer call.Close()
-			if err := prov.CheckCredentialFile(call, authCtx); authCtx.HasKey() && err != nil {
-				return fmt.Sprintf(saFileErrorMsgTmpl, authCtx.GetCredentialsSourceDescriptorString())
-			}
-		}
+	if authCtx == nil {
+		return ""
+	}
+	if authCtx.Active {
 		switch authCtx.Type {
+		case dto.AuthInteractiveStr:
+			return fmt.Sprintf(interactiveSuccessMsgTmpl, authCtx.ID)
 		case dto.AuthServiceAccountStr, dto.AuthAPIKeyStr:
-			return fmt.Sprintf(credentialProvidedMsgTmpl, authCtx.GetCredentialsSourceDescriptorString(), authCtx.Type)
+			return fmt.Sprintf(saSuccessMsgTmpl, authCtx.GetCredentialsSourceDescriptorString(), authCtx.Type)
 		}
+	} else if prov != nil {
+		call, err := handler.BeginCall(host, host.GetExecutionContext())
+		if err != nil {
+			return ""
+		}
+		defer call.Close()
+		if err = prov.CheckCredentialFile(call, authCtx); authCtx.HasKey() && err != nil {
+			return fmt.Sprintf(saFileErrorMsgTmpl, authCtx.GetCredentialsSourceDescriptorString())
+		}
+	}
+	switch authCtx.Type {
+	case dto.AuthServiceAccountStr, dto.AuthAPIKeyStr:
+		return fmt.Sprintf(credentialProvidedMsgTmpl, authCtx.GetCredentialsSourceDescriptorString(), authCtx.Type)
 	}
 	return "" // notAuthenticatedMsg
 }
