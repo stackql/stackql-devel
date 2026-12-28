@@ -43,7 +43,9 @@ func (v *postgresVerifier) Authenticate(ctx context.Context, _ authentication.Ev
 }
 
 // PostgresBinding adapts a wire handshake to the host's per-statement authentication.
-func PostgresBinding(ctx context.Context, authority Manager, login pglogin.Login) (func(context.Context) context.Context, error) {
+func PostgresBinding(
+	ctx context.Context, authority Manager, login pglogin.Login,
+) (func(context.Context) context.Context, error) {
 	m, ok := authority.(*manager)
 	if !ok || login == nil {
 		return nil, errLoginFailure
