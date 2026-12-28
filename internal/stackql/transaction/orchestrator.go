@@ -9,10 +9,12 @@ import (
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"github.com/stackql/stackql-parser/go/vt/sqlparser"
+	"github.com/stackql/stackql/internal/stackql/accessmanagement"
 	"github.com/stackql/stackql/internal/stackql/handler"
 	"github.com/stackql/stackql/internal/stackql/internal_data_transfer/internaldto"
 	"github.com/stackql/stackql/internal/stackql/intrinsic"
 	"github.com/stackql/stackql/internal/stackql/querysubmit"
+	"github.com/stackql/stackql/internal/stackql/statementaudit"
 )
 
 type providerTransactionHost interface {
@@ -61,7 +63,7 @@ func (o *omniOrchestrator) ProcessQueryOrQueries(hc handler.HandlerContext) ([]i
 		}
 		transactional := active || transactionControl(statement)
 		if transactional {
-			result = markTransactionFailures(o.transactionQuery(host, sql, statement))
+			result = markTransactionFailures(o.auditedTransaction(host, sql, statement))
 		} else {
 			result = []internaldto.ExecutorOutput{executeProviderSQL(host, host.GetExecutionContext(), sql)}
 		}
@@ -108,17 +110,37 @@ func executeProviderSQL(host providerTransactionHost, ctx context.Context, sql s
 	}
 	return stmt.SubmitQuery()
 }
-func (o *omniOrchestrator) transactionQuery(
+func (o *omniOrchestrator) auditedTransaction(
 	host providerTransactionHost, sql string, statement sqlparser.Statement,
 ) []internaldto.ExecutorOutput {
 	requestCtx := host.GetExecutionContext()
 	ctx, finish, err := transactionCaller(host)
 	if err != nil {
-		return []internaldto.ExecutorOutput{internaldto.NewErroneousExecutorOutput(err)}
+		return providerTransactionError(err)
 	}
 	defer finish()
+	event := statementaudit.Start()
+	event.Resource(accessmanagement.StatementResource(statement))
+	if caller := host.GetCaller(); caller != nil && caller.Principal() != nil {
+		event.Identify(caller.Principal().ID())
+	}
+	if err = event.Reserve(); err != nil {
+		return providerTransactionError(err)
+	}
+	results := o.runTransaction(host, sql, statement, requestCtx, ctx)
+	if transactionOutputFailed(results) {
+		event.End("error")
+	} else {
+		event.End("ok")
+	}
+	return results
+}
+
+func (o *omniOrchestrator) runTransaction(
+	host providerTransactionHost, sql string, statement sqlparser.Statement, requestCtx, ctx context.Context,
+) []internaldto.ExecutorOutput {
 	if _, begin := statement.(*sqlparser.Begin); begin {
-		if err = host.BeginProviderTransaction(ctx); err != nil {
+		if err := host.BeginProviderTransaction(ctx); err != nil {
 			return providerTransactionError(err)
 		}
 		_, handle, _ := host.ProviderTransaction()
@@ -133,6 +155,7 @@ func (o *omniOrchestrator) transactionQuery(
 	if intrinsic.ProviderTransactionControlQuery(statement) {
 		return []internaldto.ExecutorOutput{executeProviderSQL(host, requestCtx, sql)}
 	}
+	var err error
 	var output []internaldto.ExecutorOutput
 	drain := func() error {
 		return drainProviderStatements(host, ctx, session, handle, &output)

@@ -104,23 +104,23 @@ func (qs *basicQuerySubmitter) PrepareQuery(handlerCtx handler.HandlerContext) (
 		return err
 	}
 	qs.audit.Identify(call.Scope().EffectivePrincipal())
-	qs.ownsCall = true
-	qs.redaction = call.Policies().Disclosure().Redaction()
-	if protectedStatement != nil && qs.redaction != nil {
-		parseErr := checkDisclosure(protectedStatement, qs.redaction)
-		if parseErr != nil {
-			_ = call.Close()
-			if qs.cancel != nil {
-				qs.cancel()
-			}
-			return parseErr
-		}
-	}
 	release := qs.cancel
 	qs.cancel = func() {
 		_ = call.Close()
 		if release != nil {
 			release()
+		}
+	}
+	if err = qs.audit.Reserve(); err != nil {
+		qs.cancel()
+		return err
+	}
+	qs.ownsCall = true
+	qs.redaction = call.Policies().Disclosure().Redaction()
+	if protectedStatement != nil && qs.redaction != nil {
+		if err = checkDisclosure(protectedStatement, qs.redaction); err != nil {
+			qs.cancel()
+			return err
 		}
 	}
 	handlerCtx.SetExecutionContext(call)

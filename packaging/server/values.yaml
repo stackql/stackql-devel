@@ -1,6 +1,8 @@
 image: ""
 secretName: ""
 storageClass: ""
+# Optional pre-provisioned shared volume with coherent locks and storage fencing.
+standbyClaim: ""
 capacity: 10Gi
 hardened: false
 secretProviderClass: ""

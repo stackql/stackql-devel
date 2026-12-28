@@ -19,17 +19,31 @@ import (
 	"time"
 )
 
-var endpoint atomic.Pointer[string] //nolint:gochecknoglobals // One process-wide collector set at startup.
-var failures atomic.Uint64          //nolint:gochecknoglobals // Concurrent process-wide export counter.
+var endpoint atomic.Pointer[destination] //nolint:gochecknoglobals // One process-wide collector set at startup.
+var failures atomic.Uint64               //nolint:gochecknoglobals // Concurrent process-wide export counter.
 
 const exportTimeout = 2 * time.Second
 const responseLimit = 4096
 
 const spanKindServer = 2
 
-func Configure(raw string) error {
+type destination struct {
+	base  string
+	queue *outbox
+}
+
+func Configure(raw string) error { return ConfigureQueue(raw, "", false) }
+
+// ConfigureQueue is called at process startup before any statements are accepted.
+func ConfigureQueue(raw, path string, standby bool) error {
+	if standby && path == "" {
+		return errors.New("standby requires a persistent audit queue")
+	}
+	if path != "" && raw == "" {
+		return errors.New("audit queue requires a statement collector")
+	}
 	if raw == "" {
-		endpoint.Store(nil)
+		install(nil)
 		return nil
 	}
 	u, err := url.Parse(raw)
@@ -39,26 +53,38 @@ func Configure(raw string) error {
 		return errors.New("invalid statement collector URL")
 	}
 	base := strings.TrimSuffix(raw, "/")
-	endpoint.Store(&base)
+	d := &destination{base: base}
+	if path != "" {
+		q, openErr := ownOutbox(path, base, standby)
+		if openErr != nil {
+			return openErr
+		}
+		d.queue = q
+	}
+	install(d)
 	return nil
 }
 
 func FailedExports() uint64 { return failures.Load() }
 
 type Event interface {
+	Reserve() error
 	Identify(string)
 	Resource(string)
 	End(string)
 }
 type event struct {
-	start                 time.Time
-	base, actor, resource string
+	start           time.Time
+	actor, resource string
+	destination
+	id       string
+	reserved bool
 }
 
 func Start() Event {
 	e := &event{actor: "unverified", resource: "host/sql", start: time.Now()}
 	if base := endpoint.Load(); base != nil {
-		e.base = *base
+		e.destination = *base
 	}
 	return e
 }
@@ -76,10 +102,29 @@ func (e *event) End(outcome string) {
 	if e.base == "" {
 		return
 	}
-	end := time.Now()
+	if e.queue != nil {
+		if err := e.Reserve(); err != nil {
+			failures.Add(1)
+			return
+		}
+		if err := e.queue.complete(e, outcome); err != nil {
+			failures.Add(1)
+		}
+		return
+	}
+	e.id = newID()
+	e.publish(outcome, time.Now())
+}
+
+func newID() string {
 	var id [24]byte
 	_, _ = rand.Read(id[:])
-	trace, span := hex.EncodeToString(id[:16]), hex.EncodeToString(id[16:])
+	return hex.EncodeToString(id[:])
+}
+
+func (e *event) publish(outcome string, end time.Time) bool {
+	const traceLength = 32
+	trace, span := e.id[:traceLength], e.id[traceLength:]
 	attrs := []object{attribute("principal", e.actor), attribute("action", "execute"),
 		attribute("resource", e.resource), attribute("outcome", outcome)}
 	record := func(name string) object {
@@ -116,8 +161,12 @@ func (e *event) End(outcome string) {
 		body, err := json.Marshal(object{"resource" + signal.kind: []object{group}})
 		if err != nil || !post(ctx, e.base+"/v1/"+signal.path, body) {
 			failures.Add(1)
+			if signal.path == "logs" && e.queue != nil {
+				return false
+			}
 		}
 	}
+	return true
 }
 
 func post(ctx context.Context, target string, body []byte) bool {
@@ -132,6 +181,18 @@ func post(ctx context.Context, target string, body []byte) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, responseLimit))
-	return err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
+	data, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	if err != nil || len(data) > responseLimit || resp.StatusCode != http.StatusOK {
+		return false
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return true
+	}
+	var ack struct {
+		Partial *struct {
+			Rejected json.Number `json:"rejectedLogRecords"`
+		} `json:"partialSuccess"`
+	}
+	return bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && json.Unmarshal(data, &ack) == nil &&
+		(ack.Partial == nil || ack.Partial.Rejected == "" || ack.Partial.Rejected == "0")
 }

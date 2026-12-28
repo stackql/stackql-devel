@@ -28,6 +28,8 @@ const OTelConfigKey = "otel.config"
 
 // OTelConfig is the --otel.config DTO: settings for the otel output format.
 type OTelConfig struct {
+	Standby            bool   `json:"audit_standby" yaml:"audit_standby"`
+	AuditQueue         string `json:"audit_queue" yaml:"audit_queue"`
 	StatementCollector string `json:"statement_collector" yaml:"statement_collector"`
 	// Exporter, when set, also pushes every statement's records to the
 	// OTLP/HTTP logs endpoint it names.
@@ -53,7 +55,7 @@ func InitOTelConfig(raw string) error {
 			return err
 		}
 	}
-	if err := statementaudit.Configure(cfg.StatementCollector); err != nil {
+	if err := statementaudit.ConfigureQueue(cfg.StatementCollector, cfg.AuditQueue, cfg.Standby); err != nil {
 		return err
 	}
 	otelConfig = cfg

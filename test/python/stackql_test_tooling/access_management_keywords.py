@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import secrets
 import csv
 import yaml
@@ -73,7 +74,8 @@ class _DockerSQLite:
 class AccessManagementKeywords:
     ROBOT_LIBRARY_SCOPE = "SUITE"
 
-    def verify_caller_access(self, executable, backend="{}", execution_platform="native", scenario="iac", repository_root=None):
+    def verify_caller_access(self, executable, backend="{}", execution_platform="native", scenario="iac", repository_root=None,
+                             identity_sql=None, directory_sql=None):
         with tempfile.TemporaryDirectory(prefix="stackql-access-") as directory:
             root = pathlib.Path(directory)
             docker = execution_platform == "docker"
@@ -137,6 +139,12 @@ class AccessManagementKeywords:
                 db.execute(statement)
             if not postgres:
                 db.commit()
+            if scenario.endswith("_https"):
+                for user, tenant in (("reader", "alpha"), ("denied", "beta")):
+                    db.execute("UPDATE stackql_access_principals SET attributes = '" + json.dumps({"tenant": tenant})
+                               + "' WHERE id = '" + user + "'")
+                if not postgres:
+                    db.commit()
             counts = {"read": 0, "mutation": 0}
             managed = {}
 
@@ -336,6 +344,11 @@ components:
                         return
                     if scenario.endswith("shell") or scenario.endswith("stdio"):
                         self._verify_local_transport(base, config_file, None, query, scenario.rsplit("_", 1)[-1])
+                        if scenario == "local_os_shell":
+                            self._verify_shell_denial(base, config_file, directory_sql,
+                                                      "access denied: directory tables require the administration path")
+                            config_file.write_text(json.dumps(dict(config, issuer="unmapped")))
+                            self._verify_shell_denial(base, config_file, identity_sql, "caller identity resolution failed")
                         return
                     success("SELECT whoami() AS principal, groups() AS memberships;", None, "readers")
                     success(query, None, "known-item")
@@ -647,11 +660,15 @@ components:
         with (root / "mcp.log").open("w+") as log:
             port, container, start, process = launch()
             try:
-                def call(credential, sql=query):
+                def call(credential, sql=query, connection=None):
                     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "run_select_query"}
                     if credential and not clients:
                         headers["Authorization"] = "Bearer " + credential
                     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": {"name": "access-test", "version": "1"}}, "name": "run_select_query", "arguments": {"sql": sql}}}
+                    if connection is not None:
+                        connection.request("POST", "/", json.dumps(payload).encode(), headers)
+                        response = connection.getresponse()
+                        return response.status, response.read().decode()
                     request = urllib.request.Request("https://127.0.0.1:" + str(port), data=json.dumps(payload).encode(), headers=headers)
                     try:
                         with urllib.request.urlopen(request, context=credential if clients and credential else tls, timeout=20) as response:
@@ -702,6 +719,27 @@ components:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     for future in [pool.submit(read), pool.submit(deny)]:
                         future.result()
+                if not clients:
+                    blocked = token(subject="denied")
+                    def alternate():
+                        connection = http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=20)
+                        try:
+                            connection.connect()
+                            original = connection.sock
+                            for caller in (reader, blocked, reader, blocked, reader):
+                                status, output = call(caller, connection=connection)
+                                assert connection.sock is original, "HTTPS connection was replaced"
+                                assert caller not in output, "caller token returned"
+                                if caller == reader:
+                                    assert status == 200 and "known-item" in output, "reader lost access"
+                                else:
+                                    assert "known-item" not in output, "cross-tenant read"
+                                    assert status == 403 or '"isError":true' in output.replace(" ", ""), "missing denial"
+                        finally:
+                            connection.close()
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                        for future in [pool.submit(alternate) for _ in range(4)]:
+                            future.result()
                 db.execute("DELETE FROM stackql_access_memberships WHERE principal_id = 'reader'")
                 if not postgres:
                     db.commit()
@@ -770,6 +808,15 @@ components:
             before = counts.copy()
             code, output = run(query, credential)
             assert code != 0 and "known-item" not in output and counts == before, "JWT algorithm/key binding was ignored"
+
+    @staticmethod
+    def _verify_shell_denial(base, path, sql, expected):
+        env = os.environ.copy()
+        env.pop("STACKQL_CALLER_TOKEN", None)
+        command = base + ["--access.config", json.dumps({"path": str(path)}), "shell"]
+        result = subprocess.run(command, input=sql + "\nexit\n", env=env, capture_output=True, text=True, timeout=30)
+        assert expected in result.stdout + result.stderr, "missing shell denial: " + expected
+        assert "[{" not in "".join(result.stdout.split()), "denied shell query returned JSON rows"
 
     def _verify_local_transport(self, base, path, credential, query, transport, allowed=True):
         env = os.environ.copy()

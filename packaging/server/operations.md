@@ -44,11 +44,53 @@ estimates. The pod memory limit also covers other allocations. Protect names add
 for output masking. Avoid sending secrets as SQL text or relying on column names to sanitise
 arbitrary string values. Use the [permission guide](../../docs/access_management.md) for grants.
 
-Set collector to the HTTPS base URL of an OTLP/HTTP receiver. The equivalent CLI setting
-is `--otel.config` with the `statement_collector` field. The statement exporter emits duration,
-span, log and audit metadata without SQL or result bodies. Outcomes distinguish execution failures, end of stream and early closure. The exporter is best effort and bounded to two seconds per statement.
-MCP additionally writes a rotating audit file under `/state/audit`. Restrict volume access and
-forward records to a separately controlled, retention-locked sink.
+## Durable statement audit
+
+Set `collector` to the HTTPS base URL of an OTLP/HTTP receiver. Both chart profiles then
+set `--otel.config` with `statement_collector` and `audit_queue=/state/statement-audit.db`.
+Without a collector the single server keeps only its existing rotating MCP file audit.
+A standalone statement collector without an audit queue uses best-effort delivery.
+
+The queue stores principal, action, statement category, timestamps, outcome and stable
+identifiers. It excludes SQL, credentials and result bodies. An intent is committed before
+query planning or transaction execution. Recovery labels unfinished work `unknown`. Reconcile
+provider state before retrying a mutation. Successful queueing inside a transaction does
+not imply the transaction committed. Login failures before statement submission and
+provider-level side effects require separate audit sources.
+
+A single worker retries unacknowledged logs with backoff up to 30 seconds. An HTTP 200
+response with no rejected records acknowledges delivery. Deduplicate by trace ID, span ID
+and record name. Metrics and traces remain best effort. Restrict access to the volume and
+configure durable retention at the collector. Changing the destination while records remain
+blocks startup. Keep the original endpoint available until the backlog has drained.
+
+At 10,000 pending statements, new audited executions fail closed. This is a row limit.
+Monitor disk usage and collector ingestion. Restore delivery to resume admission. A failed
+outcome write blocks new work until restart after storage repair. Keep the database and
+rollback journal together. Never inspect a live queue by opening a second SQLite connection.
+
+## Active and standby servers
+
+For a new installation, set `standbyClaim` to a pre-provisioned ReadWriteMany claim and
+configure an HTTPS collector. Provide two schedulable nodes. The volume must support
+coherent SQLite byte-range locking, durable sync and storage fencing across nodes.
+Validate those properties with the storage operator. ReadWriteMany alone is insufficient.
+Do not use eventually consistent object mounts or filesystems with unreliable locks.
+
+Both pods share one application root. Only the pod holding the exclusive audit database
+lock opens the two listeners. Expect one Ready pod and one live, unready standby. Check
+the Service endpoints instead of waiting for every replica to become Ready. Clients must
+reconnect and authenticate after promotion. Use the service name and refresh DNS.
+The standby polls once a second on lock contention. Startup, DNS, storage fencing and
+client reconnect time determine the outage. Never force promotion by deleting the database.
+If storage is unavailable both pods can be unavailable. This profile does not replicate storage.
+
+Use a separate installation for migration from per-pod storage. Stop all prior writers
+before copying offline state. Updates use OnDelete. Replace the waiting pod first, confirm
+it is alive and waiting, drain the active pod, then replace it. Verify both protocols,
+pending audit delivery and transaction recovery. Use a full offline upgrade for incompatible
+state formats. Test loss of an entire node and a partition with the actual storage system
+before relying on automatic failover.
 
 ## Hardened profile
 

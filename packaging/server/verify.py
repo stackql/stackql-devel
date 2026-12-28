@@ -41,3 +41,20 @@ for hardened in (True, False):
         assert docs["NetworkPolicy"]["policyTypes"] == ["Ingress", "Egress"]
         assert "csi" in pod["volumes"][-1] and "--otel.config" in args
     print("verified", "hardened" if hardened else "enterprise")
+
+standby = ["--set", "standbyClaim=shared"]
+render(base + standby + ["--set", "secretName=local"], False)
+for options in (secure + bindings, ["--set", "secretName=local,collector=https://collector.logs:4318"]):
+    state = render(base + standby + options, True)["StatefulSet"]
+    assert state["replicas"] == 2 and state["podManagementPolicy"] == "Parallel"
+    assert "volumeClaimTemplates" not in state and state["updateStrategy"]["type"] == "OnDelete"
+    pod = state["template"]["spec"]
+    assert pod["volumes"][0]["persistentVolumeClaim"]["claimName"] == "shared"
+    assert "requiredDuringSchedulingIgnoredDuringExecution" in pod["affinity"]["podAntiAffinity"]
+    server, = pod["containers"]
+    assert "stackql-standby" not in server["readinessProbe"]["exec"]["command"][-1]
+    assert "stackql-standby" in server["livenessProbe"]["exec"]["command"][-1]
+    args = dict(arg.split("=", 1) for arg in server["args"] if "=" in arg)
+    assert json.loads(args["--otel.config"])["audit_queue"] == "/state/statement-audit.db"
+    print("verified active and standby configuration")
+    assert json.loads(args["--otel.config"])["audit_standby"] is True
